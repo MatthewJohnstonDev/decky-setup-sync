@@ -59,6 +59,7 @@ jobs:
           TAG="${{ inputs.tag || github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-sync.zip --clobber
+            gh release edit "$TAG" --draft=false --title "$TAG"
           else
             gh release create "$TAG" build/decky-sync.zip --title "$TAG" --generate-notes
           fi
