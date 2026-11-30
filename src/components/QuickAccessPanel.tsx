@@ -393,7 +393,7 @@ export const QuickAccessPanel: React.FC = () => {
               <FaGithub />{" "}
               {status.authenticated && status.repo_configured
                 ? "Manage GitHub Vault"
-                : "Quick Setup with Phone (QR)"}
+                : "Connect GitHub"}
             </div>
           </ButtonItem>
         </PanelSectionRow>

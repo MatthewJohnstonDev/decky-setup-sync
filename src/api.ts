@@ -6,7 +6,6 @@ import type {
   DeviceManifest,
   GitHubPrivateRepo,
   MasterStatus,
-  PhoneSetupStatus,
   PluginStatus,
   PublishMasterResult,
   PullProgress,
@@ -221,20 +220,6 @@ export async function importTokenFromFile(
     imported_from?: string;
     plugin_status?: PluginStatus;
   }>("import_token_from_file", filePath, repoName);
-}
-
-export async function startPhoneSetup(
-  repoName: string = "decky-sync-vault"
-): Promise<PhoneSetupStatus> {
-  return call<[string], PhoneSetupStatus>("start_phone_setup", repoName);
-}
-
-export async function getPhoneSetupStatus(): Promise<PhoneSetupStatus> {
-  return call<[], PhoneSetupStatus>("get_phone_setup_status");
-}
-
-export async function stopPhoneSetup(): Promise<{ ok: boolean }> {
-  return call<[], { ok: boolean }>("stop_phone_setup");
 }
 
 export async function getMasterStatus(): Promise<MasterStatus> {

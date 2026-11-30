@@ -808,6 +808,10 @@ class GitHubClient:
                     "settings_folder": str(meta.get("settings_folder") or folder_name),
                     "has_settings": bool(entry["settings_files"]) or bool(meta.get("has_settings", False)),
                     "settings_hashes": merged_hashes,
+                    "settings_complete": (
+                        meta.get("settings_complete") is True
+                        and entry["settings_hashes"] == meta.get("settings_hashes")
+                    ),
                     "settings_files": entry["settings_files"],
                     "plugin_zip_blob_sha": entry["plugin_zip_blob_sha"],
                     "plugin_zip_size": entry["plugin_zip_size"],

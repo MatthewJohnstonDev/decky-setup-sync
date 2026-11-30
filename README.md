@@ -9,10 +9,10 @@ A **Decky Loader (v3+)** plugin for SteamOS devices that snapshots your installe
   - **Store Plugins**: Matched against the official Decky Store API (`plugins.deckbrew.xyz` / `testing.deckbrew.xyz`) and stored as lightweight `meta.json` references with version, download URL, and SHA-256 hash.
   - **Sideloaded / Custom Plugins**: Automatically re-packed from `$DECKY_HOME/plugins/<plugin>/` into a `plugin.zip` archive in the device's vault folder.
 - **Zero External CLI Dependencies**: Built purely on Python 3.11+'s standard library HTTPS stack and GitHub's REST + Git Data Trees API—no `git` binary required on SteamOS's immutable root filesystem.
-- **Zero-Typing Phone QR Setup + File Import**: Scan a one-time-PIN QR code on your phone to open GitHub's pre-filled token generator, paste once, and let Decky Sync auto-create/link your private `decky-sync-vault` repository. Also supports importing `~/Downloads/decky-sync-token.txt` or pasting a token manually, plus OAuth Device Flow for custom OAuth Apps.
+- **GitHub Sign-in**: Use OAuth Device Flow with a Device Flow-enabled GitHub OAuth App, or paste or import a personal access token directly on the Deck.
 - **Full-Screen Controller-Friendly Pull Wizard**: Compares a remote device snapshot against your local device into 5 clear groups (*Missing Locally*, *Version Mismatch*, *Settings Differ*, *Local Only*, and *Identical*), with independent toggles for installing/matching versions and importing settings.
 - **Hardware Mismatch Protection**: Known hardware/TDP plugins (PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
-- **Pre-Pull Rollback Snapshot**: Automatically creates `$DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz` before modifying `$DECKY_HOME`, allowing offline one-click restoration.
+- **Pre-Pull Rollback Snapshot**: Automatically creates `$DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz` before modifying `$DECKY_HOME`, automatically restoring the original files if applying a pull fails and allowing offline one-click undo.
 
 ## Security Model & Why `"flags": ["root"]` Is Required
 
@@ -26,21 +26,22 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 - Setting proper POSIX ownership (`root:root` for plugins declaring `"root"` in their `plugin.json`, and the Deck user's UID/GID for standard plugins) when extracting pulled plugins.
 - Restarting `plugin_loader.service` cleanly after applying pulled plugins and settings.
 
-## Easy Setup (No Steam Deck Typing Required)
+## Setup
 
-1. Open **Decky Sync** in Quick Access and click **Quick Setup with Phone (QR)**.
-2. **Phone QR (Recommended):** Scan the QR code with your phone on the same Wi-Fi network. Tap **Open GitHub Token Generator** (which pre-fills the token name and `repo` scope), copy the generated token, paste it on the phone page, and tap **Connect & Auto-Setup Private Vault**. The temporary local server shuts down automatically once setup finishes.
-3. **Token File Import:** Or save your token into `~/Downloads/decky-sync-token.txt` on the Deck and use **Paste / File → Import Downloads/decky-sync-token.txt**.
-4. **Optional OAuth App Device Flow:** Advanced users with a GitHub OAuth App Client ID (Device Flow enabled) can use the **OAuth App** tab or set `DEFAULT_GITHUB_CLIENT_ID` in `py_modules/config.py`.
+1. Open **Decky Sync** in Quick Access and select **Connect GitHub**.
+2. **OAuth App:** Enter the client ID of a GitHub OAuth App with Device Flow enabled, generate a device code, and scan the QR code to enter it on GitHub. After signing in, create or link your private vault.
+3. **Paste / File:** Paste a personal access token directly on the Deck, or import a token file such as `~/Downloads/decky-sync-token.txt`. Decky Sync creates or links your private vault.
 
 ## Shared Master + Per-Device Backups
 
 Decky Sync (`v1.2.0`) combines a Git-like **Shared Master Baseline** with isolated **Per-Device Backups**:
 
 - **Shared Master (`master/`)**: Holds your approved baseline plugin setup across devices, complete with a revision counter (`Rev N`) and **Publish Log** recording which device published and when.
-- **Pull-Before-Push Out-of-Date Guard**: Compares your device's synced revision against Master before publishing and warns you if another device published newer changes so you can pull first instead of blindly overwriting.
+- **Pull-Before-Push Out-of-Date Guard**: Compares your device's synced revision against Master before publishing and warns you if another device published newer changes so you can pull first. A selective pull keeps the warning if shared changes are still pending, and undo restores the previous synced revision.
 - **Device-Specific Plugin Pins**: Mark hardware-specific plugins (such as TDP/fan tools) as **Device-Specific**. They are included in that device's own backup under `devices/<device-id>/`, automatically excluded from Master publishes, and left unchecked during Master pulls.
 - **Per-Device Backups (`devices/<device-id>/`)**: Every device keeps its own full isolated snapshot (including device-specific plugins) that you can push or restore anytime.
+
+Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory.
 
 ## Repository Vault Structure
 

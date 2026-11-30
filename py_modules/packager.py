@@ -95,7 +95,7 @@ def _serialize_plugin_files(
     settings_dir = paths.all_settings_dir / settings_folder
     written_settings_hashes: dict[str, str] = {}
 
-    if plugin.get("has_settings") and settings_dir.is_dir():
+    if settings_dir.is_dir():
         for rel_path in sorted(plugin.get("settings_hashes", {}).keys()):
             src_file = settings_dir / rel_path
             if not src_file.is_file():
@@ -136,6 +136,7 @@ def _serialize_plugin_files(
         "settings_folder": settings_folder,
         "has_settings": bool(written_settings_hashes),
         "settings_hashes": written_settings_hashes,
+        "settings_complete": written_settings_hashes.keys() == plugin.get("settings_hashes", {}).keys(),
     }
     files[f"{plugin_prefix}/meta.json"] = (
         json.dumps(meta_payload, indent=2, sort_keys=False) + "\n"

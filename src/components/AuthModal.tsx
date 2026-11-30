@@ -14,23 +14,17 @@ import {
   FaFileImport,
   FaKey,
   FaLock,
-  FaMobileAlt,
   FaQrcode,
-  FaSync,
 } from "react-icons/fa";
 import {
-  getPhoneSetupStatus,
-  getStatus,
   importTokenFromFile,
   listPrivateRepos,
   pollDeviceAuth,
   quickConnectPat,
   setupRepository,
   startDeviceAuth,
-  startPhoneSetup,
-  stopPhoneSetup,
 } from "../api";
-import type { GitHubPrivateRepo, PhoneSetupStatus, PluginStatus } from "../types";
+import type { GitHubPrivateRepo, PluginStatus } from "../types";
 
 interface AuthModalProps {
   closeModal?: () => void;
@@ -38,7 +32,7 @@ interface AuthModalProps {
   onUpdated: (nextStatus: PluginStatus) => void;
 }
 
-type AuthTab = "phone" | "pat" | "oauth";
+type AuthTab = "pat" | "oauth";
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   closeModal,
@@ -46,16 +40,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onUpdated,
 }) => {
   const [status, setStatus] = useState<PluginStatus>(initialStatus);
-  const [authTab, setAuthTab] = useState<AuthTab>("phone");
+  const [authTab, setAuthTab] = useState<AuthTab>(
+    initialStatus.has_default_client_id || initialStatus.oauth_client_id ? "oauth" : "pat"
+  );
   const [repoName, setRepoName] = useState<string>(
     initialStatus.repo_name || "decky-sync-vault"
   );
 
-  // Phone QR local onboarding server state
-  const [phoneSession, setPhoneSession] = useState<PhoneSetupStatus | null>(null);
-  const [phoneStarting, setPhoneStarting] = useState<boolean>(false);
-
-  // PAT / File state
   const [patToken, setPatToken] = useState<string>("");
 
   // Advanced OAuth App Device Flow state
@@ -94,91 +85,43 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   }, [status.authenticated, loadRepos]);
 
-  const launchPhoneServer = useCallback(async () => {
-    setError("");
-    setPhoneStarting(true);
-    try {
-      const s = await startPhoneSetup(repoName);
-      setPhoneSession(s);
-    } catch (err) {
-      setError(`Could not start local phone setup server: ${String(err)}`);
-    } finally {
-      setPhoneStarting(false);
-    }
-  }, [repoName]);
-
-  // Automatically start the phone QR server when unauthenticated & on Phone QR tab
-  useEffect(() => {
-    if (!status.authenticated && authTab === "phone") {
-      launchPhoneServer();
-    }
-    return () => {
-      stopPhoneSetup().catch(() => {});
-    };
-  }, [status.authenticated, authTab]);
-
-  // Poll Phone QR setup status while waiting
-  useEffect(() => {
-    if (
-      status.authenticated ||
-      authTab !== "phone" ||
-      !phoneSession?.active ||
-      phoneSession.status !== "waiting"
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const timer = setInterval(async () => {
-      if (cancelled) return;
-      try {
-        const s = await getPhoneSetupStatus();
-        if (cancelled) return;
-        setPhoneSession(s);
-        if (s.status === "completed") {
-          clearInterval(timer);
-          const next = await getStatus();
-          if (cancelled) return;
-          setStatus(next);
-          onUpdated(next);
-          setNotice(
-            `Connected ${next.username} & linked private vault ${next.repo_owner}/${next.repo_name}`
-          );
-        }
-      } catch {
-        // Ignore transient poll errors
-      }
-    }, 1200);
-
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [status.authenticated, authTab, phoneSession?.active, phoneSession?.status, onUpdated]);
-
-  // OAuth Device Flow polling (Advanced tab)
   useEffect(() => {
     if (!oauthPolling || !deviceCode) {
       return;
     }
     let cancelled = false;
-    const timer = setTimeout(async () => {
-      if (cancelled) return;
-      const res = await pollDeviceAuth(clientId, deviceCode);
-      if (cancelled) return;
-      if (res.status === "authorized" && res.plugin_status) {
-        setOauthPolling(false);
-        setStatus(res.plugin_status);
-        onUpdated(res.plugin_status);
-        setNotice(`Signed in as ${res.username}. Pick or create a private vault below.`);
-      } else if (res.status === "slow_down") {
-        setPollIntervalSec((prev) => Math.max(prev + 2, res.interval || 10));
-      } else if (res.status === "pending") {
-        setPollIntervalSec(res.interval || 5);
-      } else {
-        setOauthPolling(false);
-        setError(res.message || res.error || "GitHub login failed.");
+    let intervalSec = pollIntervalSec;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const fail = (message: string) => {
+      setOauthPolling(false);
+      setUserCode("");
+      setDeviceCode("");
+      setError(message);
+    };
+
+    const poll = async () => {
+      try {
+        const res = await pollDeviceAuth(clientId, deviceCode);
+        if (cancelled) return;
+        if (res.status === "authorized" && res.plugin_status) {
+          setOauthPolling(false);
+          setStatus(res.plugin_status);
+          onUpdated(res.plugin_status);
+          setNotice(`Signed in as ${res.username}. Pick or create a private vault below.`);
+        } else if (res.status === "slow_down" || res.status === "pending") {
+          intervalSec = res.status === "slow_down"
+            ? Math.max(intervalSec + 5, res.interval || 0)
+            : Math.max(intervalSec, res.interval || 0);
+          timer = setTimeout(poll, intervalSec * 1000);
+        } else {
+          fail(res.message || res.error || "GitHub login failed.");
+        }
+      } catch {
+        if (!cancelled) fail("Could not check GitHub authorization. Generate a new code to try again.");
       }
-    }, pollIntervalSec * 1000);
+    };
+    timer = setTimeout(poll, intervalSec * 1000);
 
     return () => {
       cancelled = true;
@@ -187,7 +130,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   }, [oauthPolling, deviceCode, pollIntervalSec, clientId, onUpdated]);
 
   const handleClose = () => {
-    stopPhoneSetup().catch(() => {});
     closeModal?.();
   };
 
@@ -383,19 +325,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               style={{ display: "flex", gap: "8px", marginBottom: "12px" }}
             >
               <DialogButton
-                onClick={() => setAuthTab("phone")}
-                style={{
-                  flex: 1.2,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: "6px",
-                  opacity: authTab === "phone" ? 1 : 0.65,
-                }}
-              >
-                <FaMobileAlt size={13} /> Phone QR (Easiest)
-              </DialogButton>
-              <DialogButton
                 onClick={() => setAuthTab("pat")}
                 style={{
                   flex: 1,
@@ -422,92 +351,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <FaQrcode size={12} /> OAuth App
               </DialogButton>
             </Focusable>
-
-            {authTab === "phone" && (
-              <div
-                style={{
-                  display: "flex",
-                  gap: "16px",
-                  alignItems: "center",
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                  padding: "14px",
-                  borderRadius: "8px",
-                }}
-              >
-                <div
-                  style={{
-                    background: "#ffffff",
-                    padding: "10px",
-                    borderRadius: "8px",
-                    flexShrink: 0,
-                    minWidth: "152px",
-                    minHeight: "152px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  {phoneSession?.url ? (
-                    <QRCodeSVG value={phoneSession.url} size={136} />
-                  ) : (
-                    <Spinner />
-                  )}
-                </div>
-
-                <div style={{ flex: 1, fontSize: "12px", lineHeight: 1.5 }}>
-                  <div style={{ fontSize: "15px", fontWeight: 700, marginBottom: "6px" }}>
-                    No typing needed on Steam Deck
-                  </div>
-                  <div style={{ color: "#c6d4df" }}>
-                    <strong>1.</strong> Scan this QR code on your phone (same Wi-Fi).
-                    <br />
-                    <strong>2.</strong> Tap the GitHub button on the phone page &amp; copy your token.
-                    <br />
-                    <strong>3.</strong> Paste &amp; tap <em>Connect</em> — this Deck automatically links a private <code>{repoName || "decky-sync-vault"}</code> repo!
-                  </div>
-
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginTop: "10px",
-                      gap: "8px",
-                    }}
-                  >
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        color: "#9ca3af",
-                      }}
-                    >
-                      <Spinner />
-                      {phoneStarting
-                        ? "Starting..."
-                        : phoneSession?.status === "expired"
-                        ? "QR expired — refresh"
-                        : `Waiting (${phoneSession?.lan_ip || "LAN"})`}
-                    </span>
-                    <DialogButton
-                      onClick={launchPhoneServer}
-                      disabled={phoneStarting}
-                      style={{
-                        width: "auto",
-                        padding: "5px 10px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                      }}
-                    >
-                      <FaSync size={11} /> New QR
-                    </DialogButton>
-                  </div>
-                </div>
-              </div>
-            )}
 
             {authTab === "pat" && (
               <div>
@@ -568,7 +411,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {authTab === "oauth" && (
               <div>
                 <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "8px" }}>
-                  Advanced: Sign in via a custom GitHub OAuth App (Device Flow enabled). For zero-config setup, use <strong>Phone QR</strong> instead.
+                  Scan the QR code and enter the displayed code on GitHub. This option requires an OAuth App with Device Flow enabled.
                 </div>
                 {!status.has_default_client_id && (
                   <div style={{ marginBottom: "10px" }}>

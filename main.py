@@ -24,10 +24,14 @@ from py_modules.github_client import (
     GitHubError,
     PrivateRepoRequiredError,
 )
-from py_modules.installer import InstallError, apply_pull_plan, restore_rollback_snapshot
+from py_modules.installer import (
+    InstallError,
+    apply_pull_plan,
+    restore_rollback_snapshot,
+    trigger_detached_decky_restart,
+)
 from py_modules.packager import build_device_snapshot_files, build_master_plugin_files
 from py_modules.scanner import build_device_manifest, scan_local_plugins
-from py_modules.setup_server import PhoneSetupSession
 
 MASTER_SOURCE_ID = "__master__"
 
@@ -67,7 +71,6 @@ class DeckySyncService:
             "restart_scheduled": False,
         }
         self._cached_snapshots: dict[str, dict[str, Any]] = {}
-        self._phone_setup_session: PhoneSetupSession | None = None
 
     def get_status(self) -> dict[str, Any]:
         return self.config.get_public_status()
@@ -377,6 +380,37 @@ class DeckySyncService:
             def on_progress(info: dict[str, Any]) -> None:
                 self._pull_progress.update(info)
 
+            previous_master_rev = int(cfg.get("last_synced_master_rev") or 0)
+            master_rev = int((snapshot.get("master") or {}).get("revision") or 0)
+            reconciles_master = False
+            if remote_device_id == MASTER_SOURCE_ID and master_rev > previous_master_rev:
+                local_scan = self.scan_local_plugins()
+                excluded = set(cfg["device_specific_plugins"]) | set(cfg["excluded_plugins"])
+                diff = compute_device_diff(
+                    local_device=local_scan["device"],
+                    local_plugins=local_scan["plugins"],
+                    remote_snapshot=snapshot,
+                )
+                selected = {item["folder_name"]: item for item in selections}
+                reconciles_master = True
+                for item in diff["items"]:
+                    folder = item["folder_name"]
+                    if folder in excluded or item["status"] == "local_only":
+                        continue
+                    selection = selected.get(folder, {})
+                    needs_install = item["status"] in ("missing_locally", "version_mismatch")
+                    needs_settings = item["has_remote_settings"] and item["settings_diff"]["differs"]
+                    if (
+                        selection.get("uninstall_local")
+                        or (needs_install and not selection.get("install_plugin"))
+                        or (needs_settings and not selection.get("import_settings"))
+                    ):
+                        reconciles_master = False
+                        break
+
+            def record_master_revision() -> None:
+                self.config.save_config({"last_synced_master_rev": master_rev})
+
             result = apply_pull_plan(
                 paths=self.paths,
                 remote_snapshot=snapshot,
@@ -388,11 +422,9 @@ class DeckySyncService:
                 progress_cb=on_progress,
                 download_fn=self.download_fn,
                 trigger_restart=trigger_restart,
+                previous_master_rev=previous_master_rev if remote_device_id == MASTER_SOURCE_ID else None,
+                on_applied=record_master_revision if reconciles_master else None,
             )
-            if remote_device_id == MASTER_SOURCE_ID:
-                master_rev = int(((snapshot.get("master") or {}).get("revision")) or 0)
-                if master_rev > 0:
-                    self.config.save_config({"last_synced_master_rev": master_rev})
             self._pull_progress = {
                 "status": "completed",
                 "phase": "done",
@@ -429,7 +461,12 @@ class DeckySyncService:
 
     def undo_last_pull(self, trigger_restart: bool = True) -> dict[str, Any]:
         try:
-            res = restore_rollback_snapshot(self.paths, trigger_restart=trigger_restart)
+            res = restore_rollback_snapshot(self.paths)
+            previous_rev = res.pop("previous_master_rev")
+            if res["receipt"]["source_device_id"] == MASTER_SOURCE_ID:
+                current_rev = int(self.config.load_config().get("last_synced_master_rev") or 0)
+                self.config.save_config({"last_synced_master_rev": min(current_rev, previous_rev or 0)})
+            res["restart_scheduled"] = trigger_restart and trigger_detached_decky_restart()
             return {"ok": True, **res}
         except (InstallError, Exception) as exc:
             return {"ok": False, "error": str(exc)}
@@ -519,50 +556,6 @@ class DeckySyncService:
         if res.get("ok"):
             res["imported_from"] = str(chosen)
         return res
-
-    def start_phone_setup(
-        self,
-        repo_name: str = DEFAULT_REPO_NAME,
-        *,
-        bind_host: str = "0.0.0.0",
-        advert_host: str = "",
-    ) -> dict[str, Any]:
-        self.stop_phone_setup()
-        cfg = self.config.load_config()
-        target_repo = (repo_name or cfg.get("repo_name") or DEFAULT_REPO_NAME).strip() or DEFAULT_REPO_NAME
-
-        def handle_submit(token: str, submitted_repo: str) -> dict[str, Any]:
-            return self.quick_connect_pat(token, repo_name=submitted_repo)
-
-        session = PhoneSetupSession(
-            on_submit=handle_submit,
-            default_repo_name=target_repo,
-            bind_host=bind_host,
-            advert_host=advert_host,
-        )
-        self._phone_setup_session = session
-        return session.start()
-
-    def get_phone_setup_status(self) -> dict[str, Any]:
-        if self._phone_setup_session is None:
-            return {
-                "active": False,
-                "status": "idle",
-                "url": "",
-                "lan_ip": "",
-                "port": 0,
-                "expires_in": 0,
-                "error": "",
-                "username": "",
-                "repo_full_name": "",
-            }
-        return self._phone_setup_session.get_status()
-
-    def stop_phone_setup(self) -> dict[str, Any]:
-        if self._phone_setup_session is not None:
-            self._phone_setup_session.stop()
-            self._phone_setup_session = None
-        return {"ok": True}
 
     def set_device_specific_plugins(self, folders: list[str]) -> dict[str, Any]:
         cleaned = sorted({str(f).strip() for f in (folders or []) if str(f).strip()})
@@ -750,8 +743,6 @@ class Plugin:
         self._service = DeckySyncService()
 
     async def _unload(self) -> None:
-        if self._service is not None:
-            self._service.stop_phone_setup()
         if self._pull_task and not self._pull_task.done():
             self._pull_task.cancel()
 
@@ -844,6 +835,8 @@ class Plugin:
         return self._svc().get_pull_progress()
 
     async def undo_last_pull(self, trigger_restart: bool = True) -> dict[str, Any]:
+        if self._pull_task and not self._pull_task.done():
+            return {"ok": False, "error": "A sync operation is already running."}
         return await asyncio.to_thread(self._svc().undo_last_pull, trigger_restart)
 
     async def acknowledge_pull_receipt(self) -> dict[str, Any]:
@@ -862,15 +855,6 @@ class Plugin:
         repo_name: str = DEFAULT_REPO_NAME,
     ) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().import_token_from_file, file_path, repo_name)
-
-    async def start_phone_setup(self, repo_name: str = DEFAULT_REPO_NAME) -> dict[str, Any]:
-        return await asyncio.to_thread(self._svc().start_phone_setup, repo_name)
-
-    async def get_phone_setup_status(self) -> dict[str, Any]:
-        return await asyncio.to_thread(self._svc().get_phone_setup_status)
-
-    async def stop_phone_setup(self) -> dict[str, Any]:
-        return await asyncio.to_thread(self._svc().stop_phone_setup)
 
     async def get_master_status(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().get_master_status)

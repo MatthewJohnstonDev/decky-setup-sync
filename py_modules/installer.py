@@ -146,6 +146,7 @@ def create_rollback_snapshot(
     affected_plugins: list[str],
     affected_settings: list[str],
     remote_device_id: str,
+    previous_master_rev: int | None = None,
 ) -> Path:
     """Save pre-pull plugins & settings folders into $DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz."""
     paths.runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -155,24 +156,33 @@ def create_rollback_snapshot(
     existed_plugins: list[str] = []
     existed_settings: list[str] = []
 
+    def validate_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+        if not (member.isfile() or member.isdir()):
+            raise InstallError(f"Cannot back up unsupported file type: {member.name}")
+        return member
+
     with tarfile.open(tmp_archive, "w:gz") as tar:
         for folder in sorted(set(affected_plugins)):
             sanitize_folder_name(folder)
             if folder.lower() in SELF_PLUGIN_NAMES:
                 continue
             p_dir = paths.plugins_dir / folder
-            if p_dir.is_dir():
+            if p_dir.exists() or p_dir.is_symlink():
+                if p_dir.is_symlink() or not p_dir.is_dir():
+                    raise InstallError(f"Expected a plugin directory: {folder}")
                 existed_plugins.append(folder)
-                tar.add(p_dir, arcname=f"plugins/{folder}")
+                tar.add(p_dir, arcname=f"plugins/{folder}", filter=validate_member)
 
         for s_folder in sorted(set(affected_settings)):
             sanitize_folder_name(s_folder)
             if s_folder.lower() in SELF_PLUGIN_NAMES:
                 continue
             s_dir = paths.all_settings_dir / s_folder
-            if s_dir.is_dir():
+            if s_dir.exists() or s_dir.is_symlink():
+                if s_dir.is_symlink() or not s_dir.is_dir():
+                    raise InstallError(f"Expected a settings directory: {s_folder}")
                 existed_settings.append(s_folder)
-                tar.add(s_dir, arcname=f"settings/{s_folder}")
+                tar.add(s_dir, arcname=f"settings/{s_folder}", filter=validate_member)
 
         manifest = {
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -182,6 +192,8 @@ def create_rollback_snapshot(
             "existed_plugins": existed_plugins,
             "existed_settings": existed_settings,
         }
+        if previous_master_rev is not None:
+            manifest["previous_master_rev"] = previous_master_rev
         manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
         info = tarfile.TarInfo(name="_rollback_manifest.json")
         info.size = len(manifest_bytes)
@@ -191,21 +203,18 @@ def create_rollback_snapshot(
     return archive_path
 
 
-def _safe_extract_tar_subtree(tar: tarfile.TarFile, members: list[tarfile.TarInfo], dest_root: Path) -> None:
+def _validate_rollback_members(members: list[tarfile.TarInfo], dest_root: Path) -> None:
     resolved_root = dest_root.resolve()
     for member in members:
-        if member.issym() or member.islnk():
-            raise InstallError(f"Blocked symlink in rollback archive: {member.name}")
-        parts = Path(member.name).parts
-        if any(p == ".." for p in parts):
+        if not (member.isfile() or member.isdir()):
+            raise InstallError(f"Blocked unsupported rollback archive member: {member.name}")
+        if ".." in Path(member.name).parts:
             raise InstallError(f"Blocked path traversal in rollback archive: {member.name}")
         target = (dest_root / member.name).resolve()
         try:
             target.relative_to(resolved_root)
         except ValueError as exc:
             raise InstallError(f"Rollback archive target outside root: {member.name}") from exc
-    for member in members:
-        tar.extract(member, path=dest_root)
 
 
 def trigger_detached_decky_restart(delay_seconds: float = 1.2) -> bool:
@@ -216,12 +225,15 @@ def trigger_detached_decky_restart(delay_seconds: float = 1.2) -> bool:
     if not systemctl:
         return False
     delay = max(0.2, float(delay_seconds))
-    subprocess.Popen(
-        ["sh", "-c", f"sleep {delay:.1f} && systemctl restart plugin_loader.service"],
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.Popen(
+            ["sh", "-c", f"sleep {delay:.1f} && systemctl restart plugin_loader.service"],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
     return True
 
 
@@ -229,6 +241,7 @@ def restore_rollback_snapshot(
     paths: DeckyPaths,
     *,
     trigger_restart: bool = False,
+    write_receipt: bool = True,
 ) -> dict[str, Any]:
     """Restore plugins and settings from $DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz."""
     archive_path = paths.rollback_archive_path
@@ -241,6 +254,11 @@ def restore_rollback_snapshot(
         if raw_manifest is None:
             raise InstallError("Rollback manifest is missing or unreadable.")
         manifest = json.loads(raw_manifest.read().decode("utf-8"))
+
+        extract_members = [
+            m for m in tar.getmembers() if m.name.startswith(("plugins/", "settings/"))
+        ]
+        _validate_rollback_members(extract_members, paths.decky_home)
 
         for folder in manifest.get("affected_plugins", []):
             sanitize_folder_name(folder)
@@ -258,23 +276,20 @@ def restore_rollback_snapshot(
             if target.exists():
                 shutil.rmtree(target)
 
-        extract_members = [
-            m for m in tar.getmembers() if m.name.startswith(("plugins/", "settings/"))
-        ]
         paths.plugins_dir.mkdir(parents=True, exist_ok=True)
         paths.all_settings_dir.mkdir(parents=True, exist_ok=True)
-        _safe_extract_tar_subtree(tar, extract_members, paths.decky_home)
+        tar.extractall(paths.decky_home, members=extract_members, filter="data")
 
     for folder in manifest.get("existed_plugins", []):
-        p_dir = paths.plugins_dir / folder
-        p_json = read_json_file(p_dir / "plugin.json", {})
-        flags = p_json.get("flags") if isinstance(p_json, dict) and isinstance(p_json.get("flags"), list) else []
-        requires_root = "root" in [str(f).lower() for f in flags]
-        apply_posix_ownership(p_dir, requires_root=requires_root, paths=paths)
+        plugin_dir = paths.plugins_dir / sanitize_folder_name(folder)
+        plugin_meta = read_json_file(plugin_dir / "plugin.json", {})
+        flags = plugin_meta.get("flags") if isinstance(plugin_meta, dict) else []
+        requires_root = isinstance(flags, list) and any(str(flag).lower() == "root" for flag in flags)
+        apply_posix_ownership(plugin_dir, requires_root=requires_root, paths=paths)
 
-    for s_folder in manifest.get("existed_settings", []):
-        s_dir = paths.all_settings_dir / s_folder
-        apply_posix_ownership(s_dir, requires_root=False, paths=paths)
+    for folder in manifest.get("existed_settings", []):
+        settings_dir = paths.all_settings_dir / sanitize_folder_name(folder)
+        apply_posix_ownership(settings_dir, requires_root=False, paths=paths)
 
     receipt = {
         "completed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -284,7 +299,8 @@ def restore_rollback_snapshot(
         "restored_settings": len(manifest.get("existed_settings", [])),
         "acknowledged": False,
     }
-    atomic_write_json(paths.receipt_path, receipt)
+    if write_receipt:
+        atomic_write_json(paths.receipt_path, receipt)
 
     restarted = False
     if trigger_restart:
@@ -292,6 +308,7 @@ def restore_rollback_snapshot(
 
     return {
         "restored": True,
+        "previous_master_rev": manifest.get("previous_master_rev"),
         "receipt": receipt,
         "restart_scheduled": restarted,
     }
@@ -309,8 +326,10 @@ def apply_pull_plan(
     progress_cb: ProgressCb | None = None,
     download_fn: DownloadFn | None = None,
     trigger_restart: bool = True,
+    previous_master_rev: int | None = None,
+    on_applied: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """Stage downloads/settings atomically, verify SHA-256 hashes, backup locally, apply & restart."""
+    """Stage and verify downloads, back up local files, then apply and restart."""
     dl = download_fn or _default_download
     remote_device = remote_snapshot.get("device") or {}
     remote_device_id = str(remote_device.get("device_id") or "remote-device")
@@ -353,6 +372,9 @@ def apply_pull_plan(
     staged_settings_meta: dict[str, dict[str, Any]] = {}
     uninstall_folders: list[str] = []
 
+    rollback_ready = False
+    receipt_written = False
+    previous_receipt = read_json_file(paths.receipt_path, None) if on_applied else None
     try:
         # Phase 1: Stage & verify everything BEFORE touching $DECKY_HOME
         for sel in active_items:
@@ -404,8 +426,13 @@ def apply_pull_plan(
                 settings_folder = sanitize_folder_name(
                     str(remote.get("settings_folder") or folder_name)
                 )
+                if settings_folder.lower() in SELF_PLUGIN_NAMES:
+                    raise InstallError(f"Cannot import Decky Sync settings: {settings_folder}")
                 settings_files = remote.get("settings_files") or {}
                 dest_settings = staged_settings_dir / settings_folder
+                local_settings = paths.all_settings_dir / settings_folder
+                if not remote.get("settings_complete") and local_settings.is_dir() and not local_settings.is_symlink():
+                    shutil.copytree(local_settings, dest_settings, symlinks=True, dirs_exist_ok=True)
                 dest_settings.mkdir(parents=True, exist_ok=True)
                 for rel_path, raw_bytes in settings_files.items():
                     parts = [p for p in Path(rel_path).parts if p not in ("", ".")]
@@ -427,9 +454,11 @@ def apply_pull_plan(
             affected_plugins=affected_plugins,
             affected_settings=affected_settings,
             remote_device_id=remote_device_id,
+            previous_master_rev=previous_master_rev,
         )
+        rollback_ready = True
 
-        # Phase 3: Apply staged plugins, settings, and removals atomically
+        # Phase 3: Apply staged changes with rollback available
         paths.plugins_dir.mkdir(parents=True, exist_ok=True)
         paths.all_settings_dir.mkdir(parents=True, exist_ok=True)
 
@@ -482,16 +511,32 @@ def apply_pull_plan(
             "acknowledged": False,
         }
         atomic_write_json(paths.receipt_path, receipt)
-
-        restart_scheduled = False
-        if trigger_restart:
-            restart_scheduled = trigger_detached_decky_restart(1.2)
-
-        return {
-            "success": True,
-            "receipt": receipt,
-            "restart_scheduled": restart_scheduled,
-        }
+        receipt_written = True
+        if on_applied is not None:
+            on_applied()
+    except Exception as exc:
+        if not rollback_ready:
+            raise
+        try:
+            restore_rollback_snapshot(paths, write_receipt=False)
+            if receipt_written:
+                if previous_receipt is None:
+                    paths.receipt_path.unlink(missing_ok=True)
+                else:
+                    atomic_write_json(paths.receipt_path, previous_receipt)
+        except Exception as recovery_error:
+            raise InstallError(
+                f"Pull failed: {exc}. Automatic rollback failed: {recovery_error}. "
+                "The offline rollback archive is still available."
+            ) from exc
+        raise InstallError(f"Pull failed: {exc}. Restored the pre-pull files.") from exc
     finally:
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
+
+    restart_scheduled = trigger_restart and trigger_detached_decky_restart(1.2)
+    return {
+        "success": True,
+        "receipt": receipt,
+        "restart_scheduled": restart_scheduled,
+    }

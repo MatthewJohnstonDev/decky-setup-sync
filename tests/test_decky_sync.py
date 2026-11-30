@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -229,6 +230,77 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertEqual(css_cfg_after["theme"], "ClassicLCD")
         self.assertFalse((deck_b.paths.plugins_dir / "Custom-Sideload-Tool").exists())
 
+    def test_apply_failure_restores_already_removed_plugins(self) -> None:
+        deck_a = self._new_service("deck-a", "Galileo")
+        populate_mock_deck_a(deck_a.paths)
+        self.assertTrue(deck_a.quick_connect_pat("ghp_mock_secret")["ok"])
+        self.assertTrue(deck_a.push_snapshot()["ok"])
+
+        deck_b = self._new_service("deck-b", "Jupiter")
+        populate_mock_deck_b(deck_b.paths)
+        self.assertTrue(deck_b.quick_connect_pat("ghp_mock_secret")["ok"])
+        css_package = deck_b.paths.plugins_dir / "SDH-CssLoader" / "package.json"
+        local_plugin = deck_b.paths.plugins_dir / "Local-Only-Helper" / "plugin.json"
+        original_package = css_package.read_bytes()
+        original_local_plugin = local_plugin.read_bytes()
+
+        with patch("py_modules.installer.shutil.move", side_effect=OSError("move failed")):
+            result = deck_b.apply_pull(
+                remote_device_id="deck-a",
+                selections=[
+                    {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+                    {"folder_name": "SDH-CssLoader", "install_plugin": True},
+                ],
+                trigger_restart=False,
+            )
+
+        self.assertFalse(result["ok"])
+        self.assertIn("Restored the pre-pull files", result["error"])
+        self.assertEqual(css_package.read_bytes(), original_package)
+        self.assertEqual(local_plugin.read_bytes(), original_local_plugin)
+        self.assertIsNone(deck_b.get_status()["pending_receipt"])
+
+    def test_incomplete_and_legacy_settings_preserve_local_files(self) -> None:
+        deck_a = self._new_service("deck-a", "Galileo")
+        populate_mock_deck_a(deck_a.paths)
+        self.assertTrue(deck_a.quick_connect_pat("ghp_mock_secret")["ok"])
+        settings_a = deck_a.paths.all_settings_dir / "SDH-CssLoader"
+        (settings_a / "oversized.bin").write_bytes(b"x" * 2048)
+        scan = deck_a.scan_local_plugins()
+        pkg = build_device_snapshot_files(
+            scan["device"], scan["plugins"], deck_a.paths, max_blob_bytes=1024,
+        )
+        self.assertTrue(pkg["warnings"])
+
+        deck_b = self._new_service("deck-b", "Jupiter")
+        populate_mock_deck_b(deck_b.paths)
+        self.assertTrue(deck_b.quick_connect_pat("ghp_mock_secret")["ok"])
+        settings_b = deck_b.paths.all_settings_dir / "SDH-CssLoader"
+        omitted = settings_b / "oversized.bin"
+        omitted.write_bytes(b"local contents")
+        meta_path = "devices/deck-a/plugins/SDH-CssLoader/meta.json"
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    meta = json.loads(pkg["files"][meta_path])
+                    self.assertFalse(meta.pop("settings_complete"))
+                    pkg["files"][meta_path] = json.dumps(meta).encode()
+                deck_a.github.push_device_snapshot(
+                    token="ghp_mock_secret", owner="testdeckuser", repo="decky-sync-vault",
+                    branch="main", device_id="deck-a", snapshot_files=pkg["files"],
+                )
+                self.assertTrue(deck_b.compute_diff("deck-a")["ok"])
+                result = deck_b.apply_pull(
+                    remote_device_id="deck-a",
+                    selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}],
+                    trigger_restart=False,
+                )
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(omitted.read_bytes(), b"local contents")
+                self.assertEqual((settings_b / "config.json").read_bytes(), (settings_a / "config.json").read_bytes())
+                self.assertTrue(deck_b.undo_last_pull(trigger_restart=False)["ok"])
+
     def test_sha256_mismatch_aborts_before_mutating_decky_home(self) -> None:
         deck_a = self._new_service("deck-a", "Galileo")
         populate_mock_deck_a(deck_a.paths)
@@ -293,63 +365,6 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertTrue(status["authenticated"])
         self.assertTrue(status["repo_configured"])
         self.assertEqual(status["repo_name"], "decky-sync-vault")
-
-    def test_phone_qr_setup_server_flow(self) -> None:
-        import urllib.error
-        import urllib.parse
-        import urllib.request
-
-        svc = self._new_service("deck-phone", "Galileo")
-        session = svc.start_phone_setup(
-            repo_name="decky-sync-vault",
-            bind_host="127.0.0.1",
-            advert_host="127.0.0.1",
-        )
-        try:
-            self.assertTrue(session["active"])
-            self.assertEqual(session["status"], "waiting")
-            url = session["url"]
-            parsed = urllib.parse.urlparse(url)
-            pin = urllib.parse.parse_qs(parsed.query)["pin"][0]
-
-            # Missing or wrong PIN must be rejected with HTTP 403
-            base = f"http://127.0.0.1:{session['port']}"
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"{base}/setup?pin=wrong-pin", timeout=3)
-            self.assertEqual(ctx.exception.code, 403)
-            ctx.exception.close()
-
-            # Valid PIN renders phone setup page with pre-filled GitHub token link
-            html_body = urllib.request.urlopen(url, timeout=3).read().decode("utf-8")
-            self.assertIn("https://github.com/settings/tokens/new?description=Decky+Sync&scopes=repo", html_body)
-
-            # Submit token via phone form -> auto-connects & creates private vault
-            form_bytes = urllib.parse.urlencode(
-                {
-                    "pin": pin,
-                    "token": "ghp_mock_secret",
-                    "repo_name": "decky-sync-vault",
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                f"{base}/submit",
-                data=form_bytes,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                method="POST",
-            )
-            resp_html = urllib.request.urlopen(req, timeout=5).read().decode("utf-8")
-            self.assertIn("Steam Deck Connected!", resp_html)
-
-            phone_status = svc.get_phone_setup_status()
-            self.assertEqual(phone_status["status"], "completed")
-            self.assertEqual(phone_status["username"], "testdeckuser")
-            self.assertEqual(phone_status["repo_full_name"], "testdeckuser/decky-sync-vault")
-
-            status = svc.get_status()
-            self.assertTrue(status["authenticated"])
-            self.assertTrue(status["repo_configured"])
-        finally:
-            svc.stop_phone_setup()
 
     def test_build_ssl_context_strict_verification(self) -> None:
         import ssl
@@ -444,6 +459,16 @@ class DeckySyncTestSuite(unittest.TestCase):
             }
             for item in diff_b["items"]
         ]
+        partial = deck_b.apply_pull(
+            remote_device_id="__master__",
+            selections=[{"folder_name": "Custom-Sideload-Tool", "install_plugin": True}],
+            trigger_restart=False,
+        )
+        self.assertTrue(partial["ok"], partial)
+        self.assertTrue(deck_b.get_master_status()["is_behind"])
+        self.assertTrue(deck_b.publish_to_master()["behind"])
+        self.assertTrue(deck_b.undo_last_pull(trigger_restart=False)["ok"])
+
         pull_b = deck_b.apply_pull(
             remote_device_id="__master__",
             selections=selections_b,
@@ -459,6 +484,13 @@ class DeckySyncTestSuite(unittest.TestCase):
         after_status_b = deck_b.get_master_status()
         self.assertFalse(after_status_b["is_behind"])
         self.assertEqual(after_status_b["local_rev"], 1)
+
+        self.assertTrue(deck_b.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertEqual(deck_b.get_master_status()["local_rev"], 0)
+        self.assertTrue(deck_b.get_master_status()["is_behind"])
+        self.assertTrue(deck_b.apply_pull(
+            remote_device_id="__master__", selections=selections_b, trigger_restart=False,
+        )["ok"])
 
         # 4. Device B adds a new shared plugin and merges into Master -> Rev 2
         extra_plugin = deck_b.paths.plugins_dir / "Shared-Deck-Note"

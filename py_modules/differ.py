@@ -72,6 +72,9 @@ def compute_device_diff(
             local.get("settings_hashes", {}) if local else {},
             remote.get("settings_hashes", {}),
         )
+        if not remote.get("settings_complete"):
+            settings_diff["removed"] = []
+            settings_diff["differs"] = bool(settings_diff["added"] or settings_diff["modified"])
         remote_has_settings = bool(remote.get("has_settings")) or bool(remote.get("settings_hashes"))
 
         if local is None:
