@@ -360,6 +360,132 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
 
+    def test_master_publish_log_behind_guard_and_device_specific_pins(self) -> None:
+        # 1. Setup Device A (Galileo) with 3 plugins: SDH-CssLoader, PowerTools, Custom-Sideload-Tool
+        deck_a = self._new_service("deck-a", "Galileo")
+        populate_mock_deck_a(deck_a.paths)
+        deck_a.save_pat_auth("ghp_mock_secret")
+        deck_a.setup_repository(repo_name="decky-sync-vault", create_if_missing=True)
+
+        # Pin PowerTools as device-specific on Device A
+        pin_a = deck_a.set_device_specific_plugins(["PowerTools"])
+        self.assertTrue(pin_a["ok"])
+        self.assertEqual(pin_a["plugin_status"]["device_specific_plugins"], ["PowerTools"])
+
+        # Publish to Shared Master + simultaneous Device A backup
+        pub_a = deck_a.publish_to_master(also_backup_device=True)
+        self.assertTrue(pub_a["ok"])
+        self.assertEqual(pub_a["revision"], 1)
+        self.assertEqual(pub_a["published_count"], 2)
+        self.assertEqual(pub_a["plugin_status"]["last_synced_master_rev"], 1)
+
+        # PowerTools must be in Device A's personal backup, NOT in shared master/plugins/
+        gh = self.gh_server.client()
+        devices_a = deck_a.list_remote_devices()
+        self.assertEqual([d["device_id"] for d in devices_a["devices"]], ["deck-a"])
+        master_snap = gh.fetch_master_snapshot(
+            token="ghp_mock_secret",
+            owner="testdeckuser",
+            repo="decky-sync-vault",
+            branch="main",
+        )
+        master_folders = {p["folder_name"] for p in master_snap["plugins"]}
+        self.assertIn("SDH-CssLoader", master_folders)
+        self.assertIn("Custom-Sideload-Tool", master_folders)
+        self.assertNotIn("PowerTools", master_folders)
+        dev_a_snap = gh.fetch_remote_device_snapshot(
+            token="ghp_mock_secret",
+            owner="testdeckuser",
+            repo="decky-sync-vault",
+            branch="main",
+            remote_device_id="deck-a",
+        )
+        dev_a_folders = {p["folder_name"] for p in dev_a_snap["plugins"]}
+        self.assertIn("PowerTools", dev_a_folders)
+
+        # 2. Setup Device B (Jupiter) with SDH-CssLoader + Local-Only-Helper
+        deck_b = self._new_service("deck-b", "Jupiter")
+        populate_mock_deck_b(deck_b.paths)
+        deck_b.save_pat_auth("ghp_mock_secret")
+        deck_b.setup_repository(repo_name="decky-sync-vault", create_if_missing=False)
+
+        # Check Master status on Device B -> behind (Master Rev 1 vs Local Rev 0)
+        status_b = deck_b.get_master_status()
+        self.assertTrue(status_b["ok"])
+        self.assertTrue(status_b["exists"])
+        self.assertEqual(status_b["revision"], 1)
+        self.assertEqual(status_b["local_rev"], 0)
+        self.assertTrue(status_b["is_behind"])
+        self.assertEqual(len(status_b["publish_log"]), 1)
+        self.assertEqual(status_b["publish_log"][0]["device_id"], "deck-a")
+
+        # Attempting to publish from B while behind must block safely without mutating Master
+        blocked_pub = deck_b.publish_to_master(allow_behind=False)
+        self.assertFalse(blocked_pub["ok"])
+        self.assertTrue(blocked_pub.get("behind"))
+        self.assertEqual(deck_b.get_master_status()["revision"], 1)
+
+        # 3. Pin Local-Only-Helper on B, diff against "__master__", and pull
+        deck_b.set_device_specific_plugins(["Local-Only-Helper"])
+        diff_b = deck_b.compute_diff("__master__")
+        self.assertTrue(diff_b["ok"])
+        self.assertTrue(diff_b["is_master"])
+        items_b = {item["folder_name"]: item for item in diff_b["items"]}
+        self.assertTrue(items_b["Local-Only-Helper"]["device_specific"])
+        self.assertFalse(items_b["Local-Only-Helper"]["default_uninstall_local"])
+        self.assertNotIn("PowerTools", items_b)
+
+        selections_b = [
+            {
+                "folder_name": item["folder_name"],
+                "install_plugin": item["default_install_plugin"],
+                "import_settings": item["default_import_settings"],
+                "uninstall_local": item["default_uninstall_local"],
+            }
+            for item in diff_b["items"]
+        ]
+        pull_b = deck_b.apply_pull(
+            remote_device_id="__master__",
+            selections=selections_b,
+            trigger_restart=False,
+        )
+        self.assertTrue(pull_b["ok"])
+        self.assertTrue((deck_b.paths.plugins_dir / "SDH-CssLoader").exists())
+        self.assertTrue((deck_b.paths.plugins_dir / "Custom-Sideload-Tool").exists())
+        self.assertTrue((deck_b.paths.plugins_dir / "Local-Only-Helper").exists())
+        self.assertFalse((deck_b.paths.plugins_dir / "PowerTools").exists())
+
+        # Device B is now caught up to Master Rev 1
+        after_status_b = deck_b.get_master_status()
+        self.assertFalse(after_status_b["is_behind"])
+        self.assertEqual(after_status_b["local_rev"], 1)
+
+        # 4. Device B adds a new shared plugin and merges into Master -> Rev 2
+        extra_plugin = deck_b.paths.plugins_dir / "Shared-Deck-Note"
+        extra_plugin.mkdir(parents=True, exist_ok=True)
+        (extra_plugin / "plugin.json").write_text(
+            json.dumps({"name": "Shared Note", "version": "1.0.0", "author": "Test"}),
+            encoding="utf-8",
+        )
+        pub_b = deck_b.publish_to_master(mode="merge", also_backup_device=True)
+        self.assertTrue(pub_b["ok"])
+        self.assertEqual(pub_b["revision"], 2)
+
+        master_snap_2 = gh.fetch_master_snapshot(
+            token="ghp_mock_secret",
+            owner="testdeckuser",
+            repo="decky-sync-vault",
+            branch="main",
+        )
+        master_folders_2 = {p["folder_name"] for p in master_snap_2["plugins"]}
+        self.assertIn("Shared-Deck-Note", master_folders_2)
+        self.assertIn("SDH-CssLoader", master_folders_2)
+        self.assertIn("Custom-Sideload-Tool", master_folders_2)
+        self.assertNotIn("Local-Only-Helper", master_folders_2)
+        self.assertEqual(len(master_snap_2["master"]["publish_log"]), 2)
+        self.assertEqual(master_snap_2["master"]["publish_log"][0]["revision"], 2)
+        self.assertEqual(master_snap_2["master"]["publish_log"][1]["revision"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

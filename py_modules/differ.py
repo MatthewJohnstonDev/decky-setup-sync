@@ -37,10 +37,12 @@ def compute_device_diff(
     local_device: dict[str, Any],
     local_plugins: list[dict[str, Any]],
     remote_snapshot: dict[str, Any],
+    device_specific_plugins: set[str] | list[str] | None = None,
 ) -> dict[str, Any]:
-    """Compare remote device snapshot against local plugins and classify every item."""
+    """Compare remote device (or Master) snapshot against local plugins and classify every item."""
     remote_device = remote_snapshot.get("device") or {}
     remote_plugins = remote_snapshot.get("plugins") or []
+    pinned_local = set(device_specific_plugins or ())
 
     local_hw = str(local_device.get("hardware_product") or "")
     remote_hw = str(remote_device.get("hardware_product") or "")
@@ -63,6 +65,8 @@ def compute_device_diff(
         local = local_by_folder.get(folder_name)
         hardware_sensitive = bool(remote.get("hardware_sensitive", False))
         block_default_for_hw = hardware_sensitive and hw_mismatch
+        is_device_specific = folder_name in pinned_local
+        block_default = block_default_for_hw or is_device_specific
 
         settings_diff = _compute_settings_file_diff(
             local.get("settings_hashes", {}) if local else {},
@@ -72,18 +76,18 @@ def compute_device_diff(
 
         if local is None:
             status = "missing_locally"
-            default_install = not block_default_for_hw
-            default_import_settings = remote_has_settings and (not block_default_for_hw)
+            default_install = not block_default
+            default_import_settings = remote_has_settings and (not block_default)
         elif str(local.get("version", "")) != str(remote.get("version", "")):
             status = "version_mismatch"
-            default_install = not block_default_for_hw
+            default_install = not block_default
             default_import_settings = (
-                remote_has_settings and settings_diff["differs"] and (not block_default_for_hw)
+                remote_has_settings and settings_diff["differs"] and (not block_default)
             )
         elif settings_diff["differs"] and remote_has_settings:
             status = "settings_differ"
             default_install = False
-            default_import_settings = not block_default_for_hw
+            default_import_settings = not block_default
         else:
             status = "identical"
             default_install = False
@@ -102,6 +106,7 @@ def compute_device_diff(
                 "requires_root": bool(remote.get("requires_root", False)),
                 "hardware_sensitive": hardware_sensitive,
                 "hardware_warning": block_default_for_hw,
+                "device_specific": is_device_specific,
                 "can_install": can_install,
                 "local_version": local.get("version") if local else None,
                 "remote_version": remote.get("version"),
@@ -128,6 +133,7 @@ def compute_device_diff(
                 "requires_root": bool(local.get("requires_root", False)),
                 "hardware_sensitive": bool(local.get("hardware_sensitive", False)),
                 "hardware_warning": False,
+                "device_specific": folder_name in pinned_local,
                 "can_install": False,
                 "local_version": local.get("version"),
                 "remote_version": None,

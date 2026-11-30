@@ -1,4 +1,4 @@
-import type { DiffItem, DiffStatus, PullSelection } from "../types";
+import type { DiffItem, DiffStatus, MasterStatus, PullSelection } from "../types";
 
 export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "missing_locally",
@@ -188,4 +188,35 @@ export function formatSettingsDiffDetails(item: DiffItem): string {
     parts.push(`-${removed.length} local extra`);
   }
   return parts.join(" · ");
+}
+
+export interface MasterStatusBadgeInfo {
+  tone: "ahead" | "synced" | "empty";
+  text: string;
+}
+
+export function formatMasterStatusBadge(
+  master: MasterStatus | null | undefined,
+  nowMs: number = Date.now()
+): MasterStatusBadgeInfo {
+  if (!master || !master.ok || !master.exists) {
+    return {
+      tone: "empty",
+      text: "Shared Master: Not published yet",
+    };
+  }
+  const rev = master.revision ?? 0;
+  const by = master.last_published_by_name || master.last_published_by_id || "another device";
+  const when = master.updated_at ? formatRelativeTime(master.updated_at, nowMs) : "";
+  if (master.is_behind) {
+    const behindText = when ? `Rev ${rev} by ${by} · ${when}` : `Rev ${rev} by ${by}`;
+    return {
+      tone: "ahead",
+      text: `Master Updated (${behindText})`,
+    };
+  }
+  return {
+    tone: "synced",
+    text: when ? `In Sync · Master Rev ${rev} (${when})` : `In Sync · Master Rev ${rev}`,
+  };
 }

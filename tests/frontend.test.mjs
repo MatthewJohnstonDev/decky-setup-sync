@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   buildDefaultSelections,
+  formatMasterStatusBadge,
   formatRelativeTime,
   formatSettingsDiffDetails,
   getStatusColor,
@@ -133,4 +134,49 @@ test("labels, colors, and settings diff formatting", () => {
   assert.equal(getStatusColor("identical"), "#4ade80");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[0]), "+1 new · ~1 changed");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
+});
+
+test("formatMasterStatusBadge reflects empty, behind, and up-to-date states", () => {
+  const now = 1_700_000_000_000;
+  const recentIso = new Date(now - 5 * 60_000).toISOString();
+
+  const empty = formatMasterStatusBadge(null, now);
+  assert.equal(empty.tone, "empty");
+  assert.match(empty.text, /Not published yet/);
+
+  const behind = formatMasterStatusBadge(
+    {
+      ok: true,
+      exists: true,
+      revision: 3,
+      local_rev: 1,
+      is_behind: true,
+      last_published_by_name: "Living Room",
+      updated_at: recentIso,
+      plugin_count: 8,
+      publish_log: [],
+    },
+    now
+  );
+  assert.equal(behind.tone, "ahead");
+  assert.match(behind.text, /Master Updated/);
+  assert.match(behind.text, /Rev 3 by Living Room/);
+
+  const synced = formatMasterStatusBadge(
+    {
+      ok: true,
+      exists: true,
+      revision: 3,
+      local_rev: 3,
+      is_behind: false,
+      last_published_by_name: "Deck OLED",
+      updated_at: recentIso,
+      plugin_count: 8,
+      publish_log: [],
+    },
+    now
+  );
+  assert.equal(synced.tone, "synced");
+  assert.match(synced.text, /In Sync/);
+  assert.match(synced.text, /Master Rev 3/);
 });

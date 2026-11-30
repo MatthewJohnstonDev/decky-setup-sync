@@ -33,11 +33,30 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 3. **Token File Import:** Or save your token into `~/Downloads/decky-sync-token.txt` on the Deck and use **Paste / File → Import Downloads/decky-sync-token.txt**.
 4. **Optional OAuth App Device Flow:** Advanced users with a GitHub OAuth App Client ID (Device Flow enabled) can use the **OAuth App** tab or set `DEFAULT_GITHUB_CLIENT_ID` in `py_modules/config.py`.
 
+## Shared Master + Per-Device Backups
+
+Decky Sync (`v1.2.0`) combines a Git-like **Shared Master Baseline** with isolated **Per-Device Backups**:
+
+- **Shared Master (`master/`)**: Holds your approved baseline plugin setup across devices, complete with a revision counter (`Rev N`) and **Publish Log** recording which device published and when.
+- **Pull-Before-Push Out-of-Date Guard**: Compares your device's synced revision against Master before publishing and warns you if another device published newer changes so you can pull first instead of blindly overwriting.
+- **Device-Specific Plugin Pins**: Mark hardware-specific plugins (such as TDP/fan tools) as **Device-Specific**. They are included in that device's own backup under `devices/<device-id>/`, automatically excluded from Master publishes, and left unchecked during Master pulls.
+- **Per-Device Backups (`devices/<device-id>/`)**: Every device keeps its own full isolated snapshot (including device-specific plugins) that you can push or restore anytime.
+
 ## Repository Vault Structure
 
 ```text
 decky-sync-vault/
 ├── vault.json
+├── master/
+│   ├── master.json
+│   └── plugins/
+│       ├── SDH-CssLoader/
+│       │   ├── meta.json
+│       │   └── settings/
+│       └── Custom-Sideload-Plugin/
+│           ├── meta.json
+│           ├── plugin.zip
+│           └── settings/
 └── devices/
     ├── steam-deck-oled/
     │   ├── device.json
@@ -45,10 +64,7 @@ decky-sync-vault/
     │       ├── SDH-CssLoader/
     │       │   ├── meta.json
     │       │   └── settings/
-    │       └── Custom-Sideload-Plugin/
-    │           ├── meta.json
-    │           ├── plugin.zip
-    │           └── settings/
+    │       └── PowerTools/          # Optional device-specific plugin
     └── living-room-steamos/
         └── ...
 ```

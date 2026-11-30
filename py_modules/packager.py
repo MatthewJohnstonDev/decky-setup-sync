@@ -58,6 +58,103 @@ def build_sideloaded_zip(plugin_dir: Path, folder_name: str) -> bytes:
     return buf.getvalue()
 
 
+def _serialize_plugin_files(
+    plugin: dict[str, Any],
+    paths: DeckyPaths,
+    *,
+    plugin_prefix: str,
+    max_blob_bytes: int,
+    files: dict[str, bytes],
+    warnings: list[dict[str, Any]],
+) -> None:
+    """Serialize a single plugin's meta.json, optional plugin.zip, and settings/ under plugin_prefix."""
+    folder_name = plugin["folder_name"]
+
+    if plugin["source_type"] == "sideloaded":
+        plugin_dir = paths.plugins_dir / folder_name
+        if plugin_dir.is_dir():
+            zip_bytes = build_sideloaded_zip(plugin_dir, folder_name)
+            if len(zip_bytes) > max_blob_bytes:
+                warnings.append(
+                    {
+                        "plugin": folder_name,
+                        "type": "blob_size_limit",
+                        "path": f"{plugin_prefix}/plugin.zip",
+                        "size_bytes": len(zip_bytes),
+                        "limit_bytes": max_blob_bytes,
+                        "message": (
+                            f"Skipped plugin.zip for {folder_name} ({len(zip_bytes)} bytes exceeds "
+                            f"limit of {max_blob_bytes} bytes)."
+                        ),
+                    }
+                )
+            else:
+                files[f"{plugin_prefix}/plugin.zip"] = zip_bytes
+
+    settings_folder = plugin.get("settings_folder") or folder_name
+    settings_dir = paths.all_settings_dir / settings_folder
+    written_settings_hashes: dict[str, str] = {}
+
+    if plugin.get("has_settings") and settings_dir.is_dir():
+        for rel_path in sorted(plugin.get("settings_hashes", {}).keys()):
+            src_file = settings_dir / rel_path
+            if not src_file.is_file():
+                continue
+            raw = src_file.read_bytes()
+            repo_path = f"{plugin_prefix}/settings/{rel_path}"
+            if len(raw) > max_blob_bytes:
+                warnings.append(
+                    {
+                        "plugin": folder_name,
+                        "type": "blob_size_limit",
+                        "path": repo_path,
+                        "size_bytes": len(raw),
+                        "limit_bytes": max_blob_bytes,
+                        "message": (
+                            f"Skipped oversized settings file {rel_path} for {folder_name} "
+                            f"({len(raw)} bytes exceeds limit of {max_blob_bytes} bytes)."
+                        ),
+                    }
+                )
+                continue
+            files[repo_path] = raw
+            written_settings_hashes[rel_path] = sha256_bytes(raw)
+
+    meta_payload = {
+        "folder_name": plugin["folder_name"],
+        "package_name": plugin["package_name"],
+        "display_name": plugin["display_name"],
+        "version": plugin["version"],
+        "author": plugin["author"],
+        "source_type": plugin["source_type"],
+        "store_channel": plugin["store_channel"],
+        "upstream_repo": plugin["upstream_repo"],
+        "download_url": plugin["download_url"],
+        "sha256": plugin["sha256"],
+        "requires_root": bool(plugin["requires_root"]),
+        "hardware_sensitive": bool(plugin["hardware_sensitive"]),
+        "settings_folder": settings_folder,
+        "has_settings": bool(written_settings_hashes),
+        "settings_hashes": written_settings_hashes,
+    }
+    files[f"{plugin_prefix}/meta.json"] = (
+        json.dumps(meta_payload, indent=2, sort_keys=False) + "\n"
+    ).encode("utf-8")
+
+
+def build_vault_json() -> bytes:
+    return (
+        json.dumps(
+            {
+                "schema_version": VAULT_SCHEMA_VERSION,
+                "default_branch": DEFAULT_REPO_BRANCH,
+            },
+            indent=2,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
 def build_device_snapshot_files(
     device_manifest: dict[str, Any],
     scanned_plugins: list[dict[str, Any]],
@@ -66,15 +163,7 @@ def build_device_snapshot_files(
     excluded_folders: set[str] | list[str] | None = None,
     max_blob_bytes: int = MAX_BLOB_BYTES,
 ) -> dict[str, Any]:
-    """Serialize device.json, plugin meta.json, settings files, and sideloaded plugin.zips.
-
-    Returns {
-      "files": dict[repo_rel_path, bytes],
-      "warnings": list[dict[str, Any]],
-      "included_count": int,
-      "excluded_count": int,
-    }
-    """
+    """Serialize device.json, plugin meta.json, settings files, and sideloaded plugin.zips."""
     excluded = set(excluded_folders or ())
     device_id = str(device_manifest["device_id"])
     prefix = f"devices/{device_id}"
@@ -90,97 +179,54 @@ def build_device_snapshot_files(
     ).encode("utf-8")
 
     for plugin in included_plugins:
-        folder_name = plugin["folder_name"]
-        plugin_prefix = f"{prefix}/plugins/{folder_name}"
-
-        # Sideloaded plugin archive if needed
-        if plugin["source_type"] == "sideloaded":
-            plugin_dir = paths.plugins_dir / folder_name
-            if plugin_dir.is_dir():
-                zip_bytes = build_sideloaded_zip(plugin_dir, folder_name)
-                if len(zip_bytes) > max_blob_bytes:
-                    warnings.append(
-                        {
-                            "plugin": folder_name,
-                            "type": "blob_size_limit",
-                            "path": f"{plugin_prefix}/plugin.zip",
-                            "size_bytes": len(zip_bytes),
-                            "limit_bytes": max_blob_bytes,
-                            "message": (
-                                f"Skipped plugin.zip for {folder_name} ({len(zip_bytes)} bytes exceeds "
-                                f"limit of {max_blob_bytes} bytes)."
-                            ),
-                        }
-                    )
-                else:
-                    files[f"{plugin_prefix}/plugin.zip"] = zip_bytes
-
-        # Mirror settings files, enforcing max_blob_bytes per file
-        settings_folder = plugin.get("settings_folder") or folder_name
-        settings_dir = paths.all_settings_dir / settings_folder
-        written_settings_hashes: dict[str, str] = {}
-
-        if plugin.get("has_settings") and settings_dir.is_dir():
-            for rel_path in sorted(plugin.get("settings_hashes", {}).keys()):
-                src_file = settings_dir / rel_path
-                if not src_file.is_file():
-                    continue
-                raw = src_file.read_bytes()
-                repo_path = f"{plugin_prefix}/settings/{rel_path}"
-                if len(raw) > max_blob_bytes:
-                    warnings.append(
-                        {
-                            "plugin": folder_name,
-                            "type": "blob_size_limit",
-                            "path": repo_path,
-                            "size_bytes": len(raw),
-                            "limit_bytes": max_blob_bytes,
-                            "message": (
-                                f"Skipped oversized settings file {rel_path} for {folder_name} "
-                                f"({len(raw)} bytes exceeds limit of {max_blob_bytes} bytes)."
-                            ),
-                        }
-                    )
-                    continue
-                files[repo_path] = raw
-                written_settings_hashes[rel_path] = sha256_bytes(raw)
-
-        meta_payload = {
-            "folder_name": plugin["folder_name"],
-            "package_name": plugin["package_name"],
-            "display_name": plugin["display_name"],
-            "version": plugin["version"],
-            "author": plugin["author"],
-            "source_type": plugin["source_type"],
-            "store_channel": plugin["store_channel"],
-            "upstream_repo": plugin["upstream_repo"],
-            "download_url": plugin["download_url"],
-            "sha256": plugin["sha256"],
-            "requires_root": bool(plugin["requires_root"]),
-            "hardware_sensitive": bool(plugin["hardware_sensitive"]),
-            "settings_folder": settings_folder,
-            "has_settings": bool(written_settings_hashes),
-            "settings_hashes": written_settings_hashes,
-        }
-        files[f"{plugin_prefix}/meta.json"] = (
-            json.dumps(meta_payload, indent=2, sort_keys=False) + "\n"
-        ).encode("utf-8")
-
-    vault_json = (
-        json.dumps(
-            {
-                "schema_version": VAULT_SCHEMA_VERSION,
-                "default_branch": DEFAULT_REPO_BRANCH,
-            },
-            indent=2,
+        _serialize_plugin_files(
+            plugin,
+            paths,
+            plugin_prefix=f"{prefix}/plugins/{plugin['folder_name']}",
+            max_blob_bytes=max_blob_bytes,
+            files=files,
+            warnings=warnings,
         )
-        + "\n"
-    ).encode("utf-8")
 
     return {
-        "vault_file": vault_json,
+        "vault_file": build_vault_json(),
         "files": files,
         "warnings": warnings,
         "included_count": len(included_plugins),
         "excluded_count": len(scanned_plugins) - len(included_plugins),
+    }
+
+
+def build_master_plugin_files(
+    scanned_plugins: list[dict[str, Any]],
+    paths: DeckyPaths,
+    *,
+    included_folders: set[str] | list[str],
+    max_blob_bytes: int = MAX_BLOB_BYTES,
+) -> dict[str, Any]:
+    """Serialize selected plugins for master/plugins/<folder>/."""
+    included = set(included_folders)
+    files: dict[str, bytes] = {}
+    warnings: list[dict[str, Any]] = []
+    published_folders: list[str] = []
+
+    for plugin in scanned_plugins:
+        folder = plugin["folder_name"]
+        if folder not in included:
+            continue
+        published_folders.append(folder)
+        _serialize_plugin_files(
+            plugin,
+            paths,
+            plugin_prefix=f"master/plugins/{folder}",
+            max_blob_bytes=max_blob_bytes,
+            files=files,
+            warnings=warnings,
+        )
+
+    return {
+        "vault_file": build_vault_json(),
+        "files": files,
+        "warnings": warnings,
+        "published_folders": published_folders,
     }

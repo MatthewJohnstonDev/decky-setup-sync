@@ -15,7 +15,7 @@ import {
   FaExclamationTriangle,
   FaShieldAlt,
 } from "react-icons/fa";
-import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
+import { computeDiff, getPullProgress, MASTER_SOURCE_ID, pullWizardState, startPull } from "../api";
 import type { DeviceDiffResponse, DiffItem, PullProgress, PullSelection } from "../types";
 import {
   buildDefaultSelections,
@@ -206,6 +206,22 @@ export const PullWizardPage: React.FC = () => {
             >
               {getStatusLabel(item.status)}
             </span>
+            {item.device_specific && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  color: "#c4b5fd",
+                  background: "rgba(139, 92, 246, 0.18)",
+                  border: "1px solid rgba(139, 92, 246, 0.4)",
+                  padding: "2px 8px",
+                  borderRadius: "999px",
+                  marginRight: "8px",
+                }}
+              >
+                Pinned Device-Specific
+              </span>
+            )}
             <span style={{ fontSize: "11px", color: "#9ca3af" }}>
               {item.source_type === "store" ? "Store" : "Sideloaded"}
               {item.requires_root ? " · Root" : ""}
@@ -336,14 +352,21 @@ export const PullWizardPage: React.FC = () => {
           <FaCloudDownloadAlt color="#66c0f4" size={22} />
           <div>
             <div style={{ fontSize: "22px", fontWeight: 800 }}>
-              Decky Sync — Pull Wizard
+              {remoteDeviceId === MASTER_SOURCE_ID
+                ? "Decky Sync — Pull From Shared Master"
+                : "Decky Sync — Pull Wizard"}
             </div>
             {diff?.remote_device && diff?.local_device && (
               <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
                 From <strong>{diff.remote_device.display_name}</strong> (
-                {diff.remote_device.hardware_product} ·{" "}
-                {formatRelativeTime(diff.remote_device.last_pushed_at)}) →{" "}
-                <strong>{diff.local_device.display_name}</strong> (
+                {diff.is_master && diff.master
+                  ? `Published by ${diff.master.last_published_by_name} · ${formatRelativeTime(
+                      diff.master.updated_at
+                    )}`
+                  : `${diff.remote_device.hardware_product} · ${formatRelativeTime(
+                      diff.remote_device.last_pushed_at
+                    )}`}
+                ) → <strong>{diff.local_device.display_name}</strong> (
                 {diff.local_device.hardware_product})
               </div>
             )}

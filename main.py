@@ -25,9 +25,11 @@ from py_modules.github_client import (
     PrivateRepoRequiredError,
 )
 from py_modules.installer import InstallError, apply_pull_plan, restore_rollback_snapshot
-from py_modules.packager import build_device_snapshot_files
+from py_modules.packager import build_device_snapshot_files, build_master_plugin_files
 from py_modules.scanner import build_device_manifest, scan_local_plugins
 from py_modules.setup_server import PhoneSetupSession
+
+MASTER_SOURCE_ID = "__master__"
 
 
 class DeckySyncService:
@@ -295,21 +297,39 @@ class DeckySyncService:
             cfg = self.config.load_config()
             if not (cfg["repo_owner"] and cfg["repo_name"]):
                 return {"ok": False, "error": "No repository configured."}
-            snapshot = self.github.fetch_remote_device_snapshot(
-                token=token,
-                owner=cfg["repo_owner"],
-                repo=cfg["repo_name"],
-                branch=cfg["repo_branch"],
-                remote_device_id=remote_device_id,
-            )
+            if remote_device_id == MASTER_SOURCE_ID:
+                snapshot = self.github.fetch_master_snapshot(
+                    token=token,
+                    owner=cfg["repo_owner"],
+                    repo=cfg["repo_name"],
+                    branch=cfg["repo_branch"],
+                )
+            else:
+                snapshot = self.github.fetch_remote_device_snapshot(
+                    token=token,
+                    owner=cfg["repo_owner"],
+                    repo=cfg["repo_name"],
+                    branch=cfg["repo_branch"],
+                    remote_device_id=remote_device_id,
+                )
             self._cached_snapshots[remote_device_id] = snapshot
             local_scan = self.scan_local_plugins()
             diff = compute_device_diff(
                 local_device=local_scan["device"],
                 local_plugins=local_scan["plugins"],
                 remote_snapshot=snapshot,
+                device_specific_plugins=(
+                    cfg["device_specific_plugins"]
+                    if remote_device_id == MASTER_SOURCE_ID
+                    else None
+                ),
             )
-            return {"ok": True, **diff}
+            return {
+                "ok": True,
+                "is_master": remote_device_id == MASTER_SOURCE_ID,
+                "master": snapshot.get("master"),
+                **diff,
+            }
         except (PrivateRepoRequiredError, GitHubError) as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -325,13 +345,21 @@ class DeckySyncService:
             cfg = self.config.load_config()
             snapshot = self._cached_snapshots.get(remote_device_id)
             if snapshot is None:
-                snapshot = self.github.fetch_remote_device_snapshot(
-                    token=token,
-                    owner=cfg["repo_owner"],
-                    repo=cfg["repo_name"],
-                    branch=cfg["repo_branch"],
-                    remote_device_id=remote_device_id,
-                )
+                if remote_device_id == MASTER_SOURCE_ID:
+                    snapshot = self.github.fetch_master_snapshot(
+                        token=token,
+                        owner=cfg["repo_owner"],
+                        repo=cfg["repo_name"],
+                        branch=cfg["repo_branch"],
+                    )
+                else:
+                    snapshot = self.github.fetch_remote_device_snapshot(
+                        token=token,
+                        owner=cfg["repo_owner"],
+                        repo=cfg["repo_name"],
+                        branch=cfg["repo_branch"],
+                        remote_device_id=remote_device_id,
+                    )
                 self._cached_snapshots[remote_device_id] = snapshot
 
             self._pull_progress = {
@@ -361,6 +389,10 @@ class DeckySyncService:
                 download_fn=self.download_fn,
                 trigger_restart=trigger_restart,
             )
+            if remote_device_id == MASTER_SOURCE_ID:
+                master_rev = int(((snapshot.get("master") or {}).get("revision")) or 0)
+                if master_rev > 0:
+                    self.config.save_config({"last_synced_master_rev": master_rev})
             self._pull_progress = {
                 "status": "completed",
                 "phase": "done",
@@ -532,6 +564,175 @@ class DeckySyncService:
             self._phone_setup_session = None
         return {"ok": True}
 
+    def set_device_specific_plugins(self, folders: list[str]) -> dict[str, Any]:
+        cleaned = sorted({str(f).strip() for f in (folders or []) if str(f).strip()})
+        self.config.save_config({"device_specific_plugins": cleaned})
+        return {"ok": True, "plugin_status": self.get_status()}
+
+    def _format_master_status(
+        self, master_manifest: dict[str, Any] | None, local_rev: int
+    ) -> dict[str, Any]:
+        if not master_manifest:
+            return {
+                "ok": True,
+                "exists": False,
+                "revision": 0,
+                "local_rev": local_rev,
+                "is_behind": False,
+                "ahead_by": 0,
+                "updated_at": "",
+                "last_published_by_id": "",
+                "last_published_by_name": "",
+                "plugin_count": 0,
+                "publish_log": [],
+            }
+        remote_rev = int(master_manifest.get("revision") or 0)
+        is_behind = remote_rev > local_rev
+        return {
+            "ok": True,
+            "exists": True,
+            "revision": remote_rev,
+            "local_rev": local_rev,
+            "is_behind": is_behind,
+            "ahead_by": max(0, remote_rev - local_rev),
+            "updated_at": str(master_manifest.get("updated_at") or ""),
+            "last_published_by_id": str(master_manifest.get("last_published_by_id") or ""),
+            "last_published_by_name": str(master_manifest.get("last_published_by_name") or ""),
+            "plugin_count": int(master_manifest.get("plugin_count") or 0),
+            "publish_log": list(master_manifest.get("publish_log") or []),
+        }
+
+    def get_master_status(self) -> dict[str, Any]:
+        try:
+            token = self._require_auth_token()
+            cfg = self.config.load_config()
+            if not (cfg["repo_owner"] and cfg["repo_name"]):
+                return {"ok": False, "error": "No private repository configured."}
+            manifest = self.github.get_master_manifest(
+                token=token,
+                owner=cfg["repo_owner"],
+                repo=cfg["repo_name"],
+                branch=cfg["repo_branch"],
+            )
+            return self._format_master_status(
+                manifest, int(cfg.get("last_synced_master_rev") or 0)
+            )
+        except (PrivateRepoRequiredError, GitHubError) as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def publish_to_master(
+        self,
+        *,
+        selected_plugins: list[str] | None = None,
+        remove_from_master: list[str] | None = None,
+        mode: str = "merge",
+        allow_behind: bool = False,
+        also_backup_device: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            token = self._require_auth_token()
+            cfg = self.config.load_config()
+            if not (cfg["repo_owner"] and cfg["repo_name"]):
+                return {"ok": False, "error": "No private GitHub repository is linked yet."}
+
+            effective_mode = mode if mode in ("merge", "replace") else "merge"
+            scan_res = self.scan_local_plugins()
+            plugins = scan_res["plugins"]
+
+            if selected_plugins is None:
+                pinned = set(cfg["device_specific_plugins"]) | set(cfg["excluded_plugins"])
+                chosen_folders = [
+                    p["folder_name"] for p in plugins if p["folder_name"] not in pinned
+                ]
+            else:
+                chosen_folders = list(selected_plugins)
+
+            master_pkg = build_master_plugin_files(
+                plugins,
+                self.paths,
+                included_folders=chosen_folders,
+            )
+
+            warnings = list(master_pkg["warnings"])
+            device_files: dict[str, bytes] | None = None
+            vault_file = master_pkg["vault_file"]
+
+            from datetime import datetime, timezone
+
+            now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            local_rev = int(cfg.get("last_synced_master_rev") or 0)
+
+            if also_backup_device:
+                manifest = build_device_manifest(
+                    cfg,
+                    hardware_product=self.config.hardware_product,
+                    steamos_version=self.config.steamos_version,
+                    decky_version=self.config.decky_version,
+                    plugin_count=len(plugins),
+                    last_pushed_at=now_ts,
+                )
+                dev_pkg = build_device_snapshot_files(
+                    manifest,
+                    plugins,
+                    self.paths,
+                    excluded_folders=cfg["excluded_plugins"],
+                )
+                device_files = dev_pkg["files"]
+                warnings.extend(dev_pkg["warnings"])
+
+            pub_res = self.github.publish_to_master(
+                token=token,
+                owner=cfg["repo_owner"],
+                repo=cfg["repo_name"],
+                branch=cfg["repo_branch"],
+                device_id=cfg["device_id"],
+                display_name=cfg["display_name"],
+                master_plugin_files=master_pkg["files"],
+                published_folders=master_pkg["published_folders"],
+                remove_from_master=remove_from_master,
+                mode=effective_mode,
+                expected_master_rev=local_rev,
+                allow_behind=allow_behind,
+                device_snapshot_files=device_files,
+                vault_file=vault_file,
+                published_at=now_ts,
+            )
+
+            if not pub_res.get("ok"):
+                return {
+                    "ok": False,
+                    "behind": bool(pub_res.get("behind")),
+                    "master_status": self._format_master_status(pub_res.get("master"), local_rev),
+                    "error": (
+                        "Shared Master has newer updates from another device. "
+                        "Pull from Master first or confirm Selective Merge."
+                    ),
+                }
+
+            new_rev = int(pub_res["revision"])
+            updates: dict[str, Any] = {
+                "last_synced_master_rev": new_rev,
+                "repo_private_verified": True,
+            }
+            if also_backup_device:
+                updates["last_pushed_at"] = now_ts
+            self.config.save_config(updates)
+            self._cached_snapshots.pop(MASTER_SOURCE_ID, None)
+
+            return {
+                "ok": True,
+                "revision": new_rev,
+                "commit_sha": pub_res["commit_sha"],
+                "uploaded_blobs": pub_res["uploaded_blobs"],
+                "reused_blobs": pub_res["reused_blobs"],
+                "published_count": len(master_pkg["published_folders"]),
+                "warnings": warnings,
+                "master_status": self._format_master_status(pub_res["master"], new_rev),
+                "plugin_status": self.get_status(),
+            }
+        except (PrivateRepoRequiredError, GitHubError) as exc:
+            return {"ok": False, "error": str(exc)}
+
 
 class Plugin:
     """Decky Loader v3+ RPC entry point."""
@@ -670,3 +871,26 @@ class Plugin:
 
     async def stop_phone_setup(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().stop_phone_setup)
+
+    async def get_master_status(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().get_master_status)
+
+    async def set_device_specific_plugins(self, folders: list[str]) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().set_device_specific_plugins, folders)
+
+    async def publish_to_master(
+        self,
+        selected_plugins: list[str] | None = None,
+        remove_from_master: list[str] | None = None,
+        mode: str = "merge",
+        allow_behind: bool = False,
+        also_backup_device: bool = True,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self._svc().publish_to_master,
+            selected_plugins=selected_plugins,
+            remove_from_master=remove_from_master,
+            mode=mode,
+            allow_behind=allow_behind,
+            also_backup_device=also_backup_device,
+        )

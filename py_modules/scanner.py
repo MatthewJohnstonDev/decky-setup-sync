@@ -231,4 +231,6 @@ def build_device_manifest(
         "decky_version": decky_version,
         "last_pushed_at": timestamp,
         "plugin_count": plugin_count,
+        "device_specific_plugins": list(config.get("device_specific_plugins") or []),
+        "last_synced_master_rev": int(config.get("last_synced_master_rev") or 0),
     }
