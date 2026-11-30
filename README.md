@@ -9,7 +9,7 @@ A **Decky Loader (v3+)** plugin for SteamOS devices that snapshots your installe
   - **Store Plugins**: Matched against the official Decky Store API (`plugins.deckbrew.xyz` / `testing.deckbrew.xyz`) and stored as lightweight `meta.json` references with version, download URL, and SHA-256 hash.
   - **Sideloaded / Custom Plugins**: Automatically re-packed from `$DECKY_HOME/plugins/<plugin>/` into a `plugin.zip` archive in the device's vault folder.
 - **Zero External CLI Dependencies**: Built purely on Python 3.11+'s standard library HTTPS stack and GitHub's REST + Git Data Trees API—no `git` binary required on SteamOS's immutable root filesystem.
-- **QR Code Login + PAT Fallback**: Supports GitHub OAuth Device Flow (scan a QR code on your phone instead of typing long tokens on the Deck virtual keyboard) as well as Personal Access Tokens (`repo` scope).
+- **Zero-Typing Phone QR Setup + File Import**: Scan a one-time-PIN QR code on your phone to open GitHub's pre-filled token generator, paste once, and let Decky Sync auto-create/link your private `decky-sync-vault` repository. Also supports importing `~/Downloads/decky-sync-token.txt` or pasting a token manually, plus OAuth Device Flow for custom OAuth Apps.
 - **Full-Screen Controller-Friendly Pull Wizard**: Compares a remote device snapshot against your local device into 5 clear groups (*Missing Locally*, *Version Mismatch*, *Settings Differ*, *Local Only*, and *Identical*), with independent toggles for installing/matching versions and importing settings.
 - **Hardware Mismatch Protection**: Known hardware/TDP plugins (PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
 - **Pre-Pull Rollback Snapshot**: Automatically creates `$DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz` before modifying `$DECKY_HOME`, allowing offline one-click restoration.
@@ -26,13 +26,12 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 - Setting proper POSIX ownership (`root:root` for plugins declaring `"root"` in their `plugin.json`, and the Deck user's UID/GID for standard plugins) when extracting pulled plugins.
 - Restarting `plugin_loader.service` cleanly after applying pulled plugins and settings.
 
-## GitHub OAuth Device Flow Setup
+## Easy Setup (No Steam Deck Typing Required)
 
-To enable one-tap QR code sign-in without entering a Client ID in the UI:
-1. Create a **GitHub OAuth App** in GitHub Settings → Developer settings → OAuth Apps.
-2. Enable **Device Flow** on the OAuth App (no Client Secret is required or shipped in the plugin).
-3. Either enter the Client ID directly in the Decky Sync **Connect GitHub Vault** modal, or set `DEFAULT_GITHUB_CLIENT_ID` in `py_modules/config.py` before building.
-4. Alternatively, use the **Personal Access Token** tab in the modal with a fine-grained or classic token that has **private repo (`repo`)** access.
+1. Open **Decky Sync** in Quick Access and click **Quick Setup with Phone (QR)**.
+2. **Phone QR (Recommended):** Scan the QR code with your phone on the same Wi-Fi network. Tap **Open GitHub Token Generator** (which pre-fills the token name and `repo` scope), copy the generated token, paste it on the phone page, and tap **Connect & Auto-Setup Private Vault**. The temporary local server shuts down automatically once setup finishes.
+3. **Token File Import:** Or save your token into `~/Downloads/decky-sync-token.txt` on the Deck and use **Paste / File → Import Downloads/decky-sync-token.txt**.
+4. **Optional OAuth App Device Flow:** Advanced users with a GitHub OAuth App Client ID (Device Flow enabled) can use the **OAuth App** tab or set `DEFAULT_GITHUB_CLIENT_ID` in `py_modules/config.py`.
 
 ## Repository Vault Structure
 

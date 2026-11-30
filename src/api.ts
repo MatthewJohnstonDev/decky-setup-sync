@@ -5,6 +5,7 @@ import type {
   DeviceDiffResponse,
   DeviceManifest,
   GitHubPrivateRepo,
+  PhoneSetupStatus,
   PluginStatus,
   PullProgress,
   PullSelection,
@@ -165,4 +166,70 @@ export async function undoLastPull(
 
 export async function acknowledgePullReceipt(): Promise<{ ok: boolean }> {
   return call<[], { ok: boolean }>("acknowledge_pull_receipt");
+}
+
+export async function quickConnectPat(
+  token: string,
+  repoName: string = "decky-sync-vault"
+): Promise<{
+  ok: boolean;
+  error?: string;
+  username?: string;
+  repo?: {
+    owner: string;
+    name: string;
+    default_branch: string;
+    private: boolean;
+    created: boolean;
+    html_url: string;
+  };
+  plugin_status?: PluginStatus;
+}> {
+  return call<[string, string], {
+    ok: boolean;
+    error?: string;
+    username?: string;
+    repo?: {
+      owner: string;
+      name: string;
+      default_branch: string;
+      private: boolean;
+      created: boolean;
+      html_url: string;
+    };
+    plugin_status?: PluginStatus;
+  }>("quick_connect_pat", token, repoName);
+}
+
+export async function importTokenFromFile(
+  filePath: string = "",
+  repoName: string = "decky-sync-vault"
+): Promise<{
+  ok: boolean;
+  error?: string;
+  username?: string;
+  imported_from?: string;
+  plugin_status?: PluginStatus;
+}> {
+  return call<[string, string], {
+    ok: boolean;
+    error?: string;
+    username?: string;
+    imported_from?: string;
+    plugin_status?: PluginStatus;
+  }>("import_token_from_file", filePath, repoName);
+}
+
+export async function startPhoneSetup(
+  repoName: string = "decky-sync-vault"
+): Promise<PhoneSetupStatus> {
+  return call<[string], PhoneSetupStatus>("start_phone_setup", repoName);
+}
+
+export async function getPhoneSetupStatus(): Promise<PhoneSetupStatus> {
+  return call<[], PhoneSetupStatus>("get_phone_setup_status");
+}
+
+export async function stopPhoneSetup(): Promise<{ ok: boolean }> {
+  return call<[], { ok: boolean }>("stop_phone_setup");
 }

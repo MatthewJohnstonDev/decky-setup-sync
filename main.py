@@ -10,7 +10,13 @@ PLUGIN_ROOT = str(Path(__file__).resolve().parent)
 if PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, PLUGIN_ROOT)
 
-from py_modules.config import ConfigStore, DeckyPaths, atomic_write_json, read_json_file
+from py_modules.config import (
+    DEFAULT_REPO_NAME,
+    ConfigStore,
+    DeckyPaths,
+    atomic_write_json,
+    read_json_file,
+)
 from py_modules.differ import compute_device_diff
 from py_modules.github_client import (
     GitHubAuthError,
@@ -21,6 +27,7 @@ from py_modules.github_client import (
 from py_modules.installer import InstallError, apply_pull_plan, restore_rollback_snapshot
 from py_modules.packager import build_device_snapshot_files
 from py_modules.scanner import build_device_manifest, scan_local_plugins
+from py_modules.setup_server import PhoneSetupSession
 
 
 class DeckySyncService:
@@ -58,6 +65,7 @@ class DeckySyncService:
             "restart_scheduled": False,
         }
         self._cached_snapshots: dict[str, dict[str, Any]] = {}
+        self._phone_setup_session: PhoneSetupSession | None = None
 
     def get_status(self) -> dict[str, Any]:
         return self.config.get_public_status()
@@ -401,6 +409,129 @@ class DeckySyncService:
             atomic_write_json(self.paths.receipt_path, receipt)
         return {"ok": True}
 
+    def quick_connect_pat(
+        self,
+        token: str,
+        repo_name: str = DEFAULT_REPO_NAME,
+    ) -> dict[str, Any]:
+        cleaned = (token or "").strip()
+        target_repo = (repo_name or DEFAULT_REPO_NAME).strip() or DEFAULT_REPO_NAME
+        if not cleaned:
+            return {"ok": False, "error": "Personal Access Token cannot be empty."}
+        try:
+            user = self.github.get_authenticated_user(cleaned)
+            repo_res = self.github.create_or_link_private_repo(
+                cleaned,
+                repo_name=target_repo,
+                owner="",
+                create_if_missing=True,
+            )
+            self.config.save_auth(
+                access_token=cleaned,
+                username=user["login"],
+                auth_mode="pat",
+                avatar_url=user.get("avatar_url", ""),
+            )
+            self.config.save_config(
+                {
+                    "repo_owner": repo_res["owner"],
+                    "repo_name": repo_res["name"],
+                    "repo_branch": repo_res["default_branch"],
+                    "repo_private_verified": True,
+                }
+            )
+            return {
+                "ok": True,
+                "username": user["login"],
+                "repo": repo_res,
+                "plugin_status": self.get_status(),
+            }
+        except (PrivateRepoRequiredError, GitHubError) as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def import_token_from_file(
+        self,
+        file_path: str = "",
+        repo_name: str = DEFAULT_REPO_NAME,
+    ) -> dict[str, Any]:
+        candidates: list[Path]
+        if (file_path or "").strip():
+            candidates = [Path(file_path.strip())]
+        else:
+            candidates = [
+                self.paths.user_home / "Downloads" / "decky-sync-token.txt",
+                self.paths.user_home / "Desktop" / "decky-sync-token.txt",
+            ]
+
+        chosen: Path | None = next((p for p in candidates if p.is_file()), None)
+        if chosen is None:
+            searched = ", ".join(str(p) for p in candidates)
+            return {
+                "ok": False,
+                "error": f"Token file not found. Checked: {searched}",
+            }
+
+        try:
+            lines = [
+                ln.strip()
+                for ln in chosen.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+        except OSError as exc:
+            return {"ok": False, "error": f"Unable to read token file {chosen}: {exc}"}
+
+        if not lines:
+            return {"ok": False, "error": f"No token found inside {chosen.name}."}
+
+        res = self.quick_connect_pat(lines[0], repo_name=repo_name)
+        if res.get("ok"):
+            res["imported_from"] = str(chosen)
+        return res
+
+    def start_phone_setup(
+        self,
+        repo_name: str = DEFAULT_REPO_NAME,
+        *,
+        bind_host: str = "0.0.0.0",
+        advert_host: str = "",
+    ) -> dict[str, Any]:
+        self.stop_phone_setup()
+        cfg = self.config.load_config()
+        target_repo = (repo_name or cfg.get("repo_name") or DEFAULT_REPO_NAME).strip() or DEFAULT_REPO_NAME
+
+        def handle_submit(token: str, submitted_repo: str) -> dict[str, Any]:
+            return self.quick_connect_pat(token, repo_name=submitted_repo)
+
+        session = PhoneSetupSession(
+            on_submit=handle_submit,
+            default_repo_name=target_repo,
+            bind_host=bind_host,
+            advert_host=advert_host,
+        )
+        self._phone_setup_session = session
+        return session.start()
+
+    def get_phone_setup_status(self) -> dict[str, Any]:
+        if self._phone_setup_session is None:
+            return {
+                "active": False,
+                "status": "idle",
+                "url": "",
+                "lan_ip": "",
+                "port": 0,
+                "expires_in": 0,
+                "error": "",
+                "username": "",
+                "repo_full_name": "",
+            }
+        return self._phone_setup_session.get_status()
+
+    def stop_phone_setup(self) -> dict[str, Any]:
+        if self._phone_setup_session is not None:
+            self._phone_setup_session.stop()
+            self._phone_setup_session = None
+        return {"ok": True}
+
 
 class Plugin:
     """Decky Loader v3+ RPC entry point."""
@@ -418,6 +549,8 @@ class Plugin:
         self._service = DeckySyncService()
 
     async def _unload(self) -> None:
+        if self._service is not None:
+            self._service.stop_phone_setup()
         if self._pull_task and not self._pull_task.done():
             self._pull_task.cancel()
 
@@ -514,3 +647,26 @@ class Plugin:
 
     async def acknowledge_pull_receipt(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().acknowledge_pull_receipt)
+
+    async def quick_connect_pat(
+        self,
+        token: str,
+        repo_name: str = DEFAULT_REPO_NAME,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().quick_connect_pat, token, repo_name)
+
+    async def import_token_from_file(
+        self,
+        file_path: str = "",
+        repo_name: str = DEFAULT_REPO_NAME,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().import_token_from_file, file_path, repo_name)
+
+    async def start_phone_setup(self, repo_name: str = DEFAULT_REPO_NAME) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().start_phone_setup, repo_name)
+
+    async def get_phone_setup_status(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().get_phone_setup_status)
+
+    async def stop_phone_setup(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().stop_phone_setup)

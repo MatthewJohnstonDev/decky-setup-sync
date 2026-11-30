@@ -271,6 +271,86 @@ class DeckySyncTestSuite(unittest.TestCase):
         with self.assertRaises(InstallError):
             safe_extract_zip(buf.getvalue(), self.tmp_path / "out" / "Plugin", "Plugin")
 
+    def test_quick_connect_pat_and_file_import(self) -> None:
+        svc = self._new_service("deck-quick", "Galileo")
+
+        # Reject public repo atomically without saving credentials
+        self.gh_server.add_repo("testdeckuser", "public-vault", private=False)
+        bad_res = svc.quick_connect_pat("ghp_mock_secret", repo_name="public-vault")
+        self.assertFalse(bad_res["ok"])
+        self.assertIn("PUBLIC", bad_res["error"])
+        self.assertFalse(svc.get_status()["authenticated"])
+
+        # Token file auto-import from ~/Downloads/decky-sync-token.txt creates private vault in one shot
+        downloads = svc.paths.user_home / "Downloads"
+        downloads.mkdir(parents=True, exist_ok=True)
+        (downloads / "decky-sync-token.txt").write_text("# comment line\nghp_mock_secret\n", encoding="utf-8")
+
+        imp_res = svc.import_token_from_file()
+        self.assertTrue(imp_res["ok"])
+        self.assertEqual(imp_res["username"], "testdeckuser")
+        status = svc.get_status()
+        self.assertTrue(status["authenticated"])
+        self.assertTrue(status["repo_configured"])
+        self.assertEqual(status["repo_name"], "decky-sync-vault")
+
+    def test_phone_qr_setup_server_flow(self) -> None:
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        svc = self._new_service("deck-phone", "Galileo")
+        session = svc.start_phone_setup(
+            repo_name="decky-sync-vault",
+            bind_host="127.0.0.1",
+            advert_host="127.0.0.1",
+        )
+        try:
+            self.assertTrue(session["active"])
+            self.assertEqual(session["status"], "waiting")
+            url = session["url"]
+            parsed = urllib.parse.urlparse(url)
+            pin = urllib.parse.parse_qs(parsed.query)["pin"][0]
+
+            # Missing or wrong PIN must be rejected with HTTP 403
+            base = f"http://127.0.0.1:{session['port']}"
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base}/setup?pin=wrong-pin", timeout=3)
+            self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
+
+            # Valid PIN renders phone setup page with pre-filled GitHub token link
+            html_body = urllib.request.urlopen(url, timeout=3).read().decode("utf-8")
+            self.assertIn("https://github.com/settings/tokens/new?description=Decky+Sync&scopes=repo", html_body)
+
+            # Submit token via phone form -> auto-connects & creates private vault
+            form_bytes = urllib.parse.urlencode(
+                {
+                    "pin": pin,
+                    "token": "ghp_mock_secret",
+                    "repo_name": "decky-sync-vault",
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base}/submit",
+                data=form_bytes,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+            resp_html = urllib.request.urlopen(req, timeout=5).read().decode("utf-8")
+            self.assertIn("Steam Deck Connected!", resp_html)
+
+            phone_status = svc.get_phone_setup_status()
+            self.assertEqual(phone_status["status"], "completed")
+            self.assertEqual(phone_status["username"], "testdeckuser")
+            self.assertEqual(phone_status["repo_full_name"], "testdeckuser/decky-sync-vault")
+
+            status = svc.get_status()
+            self.assertTrue(status["authenticated"])
+            self.assertTrue(status["repo_configured"])
+        finally:
+            svc.stop_phone_setup()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ import {
   FaGithub,
   FaLock,
   FaSignOutAlt,
+  FaSync,
   FaUndo,
 } from "react-icons/fa";
 import {
@@ -279,12 +280,20 @@ export const QuickAccessPanel: React.FC = () => {
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={openAuthModal}>
+          <ButtonItem
+            layout="below"
+            description={
+              status.authenticated && status.repo_configured
+                ? undefined
+                : "Scan a QR code with your phone or import a token—no typing needed."
+            }
+            onClick={openAuthModal}
+          >
             <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
               <FaGithub />{" "}
               {status.authenticated && status.repo_configured
                 ? "Manage GitHub Vault"
-                : "Connect GitHub Vault (QR / Token)"}
+                : "Quick Setup with Phone (QR)"}
             </div>
           </ButtonItem>
         </PanelSectionRow>
@@ -342,12 +351,21 @@ export const QuickAccessPanel: React.FC = () => {
 
           <PanelSection title="Sync From Another Device (Pull)">
             {remoteDevices.length === 0 ? (
-              <PanelSectionRow>
-                <div style={{ fontSize: "12px", color: "#9ca3af" }}>
-                  No other device snapshots found in your vault yet. Push from another
-                  device first.
-                </div>
-              </PanelSectionRow>
+              <>
+                <PanelSectionRow>
+                  <div style={{ fontSize: "12px", color: "#9ca3af" }}>
+                    No other device snapshots found in your vault yet. Push from another
+                    device first, then refresh.
+                  </div>
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <ButtonItem layout="below" onClick={refreshAll}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                      <FaSync size={12} /> Refresh Device List
+                    </div>
+                  </ButtonItem>
+                </PanelSectionRow>
+              </>
             ) : (
               <>
                 <PanelSectionRow>
@@ -374,6 +392,13 @@ export const QuickAccessPanel: React.FC = () => {
                   >
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                       <FaCloudDownloadAlt /> Open Diff &amp; Import Wizard
+                    </div>
+                  </ButtonItem>
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <ButtonItem layout="below" onClick={refreshAll}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                      <FaSync size={12} /> Refresh Device List
                     </div>
                   </ButtonItem>
                 </PanelSectionRow>

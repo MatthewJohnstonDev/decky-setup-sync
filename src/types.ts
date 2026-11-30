@@ -181,3 +181,15 @@ export interface PushResult {
   last_pushed_at?: string;
   plugin_status?: PluginStatus;
 }
+
+export interface PhoneSetupStatus {
+  active: boolean;
+  status: "idle" | "waiting" | "completed" | "expired";
+  url: string;
+  lan_ip: string;
+  port: number;
+  expires_in: number;
+  error: string;
+  username: string;
+  repo_full_name: string;
+}

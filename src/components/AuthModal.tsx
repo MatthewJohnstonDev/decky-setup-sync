@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { openFilePicker, type FileSelectionType } from "@decky/api";
 import {
   DialogButton,
   Dropdown,
@@ -8,15 +9,28 @@ import {
   TextField,
 } from "@decky/ui";
 import { QRCodeSVG } from "qrcode.react";
-import { FaCheckCircle, FaKey, FaLock, FaQrcode } from "react-icons/fa";
 import {
+  FaCheckCircle,
+  FaFileImport,
+  FaKey,
+  FaLock,
+  FaMobileAlt,
+  FaQrcode,
+  FaSync,
+} from "react-icons/fa";
+import {
+  getPhoneSetupStatus,
+  getStatus,
+  importTokenFromFile,
   listPrivateRepos,
   pollDeviceAuth,
-  savePatAuth,
+  quickConnectPat,
   setupRepository,
   startDeviceAuth,
+  startPhoneSetup,
+  stopPhoneSetup,
 } from "../api";
-import type { GitHubPrivateRepo, PluginStatus } from "../types";
+import type { GitHubPrivateRepo, PhoneSetupStatus, PluginStatus } from "../types";
 
 interface AuthModalProps {
   closeModal?: () => void;
@@ -24,21 +38,33 @@ interface AuthModalProps {
   onUpdated: (nextStatus: PluginStatus) => void;
 }
 
+type AuthTab = "phone" | "pat" | "oauth";
+
 export const AuthModal: React.FC<AuthModalProps> = ({
   closeModal,
   initialStatus,
   onUpdated,
 }) => {
   const [status, setStatus] = useState<PluginStatus>(initialStatus);
-  const [authTab, setAuthTab] = useState<"qr" | "pat">("qr");
-  const [clientId, setClientId] = useState<string>(initialStatus.oauth_client_id || "");
+  const [authTab, setAuthTab] = useState<AuthTab>("phone");
+  const [repoName, setRepoName] = useState<string>(
+    initialStatus.repo_name || "decky-sync-vault"
+  );
+
+  // Phone QR local onboarding server state
+  const [phoneSession, setPhoneSession] = useState<PhoneSetupStatus | null>(null);
+  const [phoneStarting, setPhoneStarting] = useState<boolean>(false);
+
+  // PAT / File state
   const [patToken, setPatToken] = useState<string>("");
 
+  // Advanced OAuth App Device Flow state
+  const [clientId, setClientId] = useState<string>(initialStatus.oauth_client_id || "");
   const [deviceCode, setDeviceCode] = useState<string>("");
   const [userCode, setUserCode] = useState<string>("");
   const [verificationUri, setVerificationUri] = useState<string>("");
   const [pollIntervalSec, setPollIntervalSec] = useState<number>(5);
-  const [polling, setPolling] = useState<boolean>(false);
+  const [oauthPolling, setOauthPolling] = useState<boolean>(false);
 
   const [busy, setBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -50,11 +76,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       ? `${initialStatus.repo_owner}/${initialStatus.repo_name}`
       : ""
   );
-  const [newRepoName, setNewRepoName] = useState<string>(
-    initialStatus.repo_name || "decky-sync-vault"
-  );
 
-  const loadRepos = async () => {
+  const loadRepos = useCallback(async () => {
     const res = await listPrivateRepos();
     if (res.ok) {
       setPrivateRepos(res.repos);
@@ -63,38 +86,96 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setSelectedRepoFullName(match.full_name);
       }
     }
-  };
+  }, [selectedRepoFullName]);
 
   useEffect(() => {
     if (status.authenticated) {
       loadRepos();
     }
-  }, [status.authenticated]);
+  }, [status.authenticated, loadRepos]);
 
+  const launchPhoneServer = useCallback(async () => {
+    setError("");
+    setPhoneStarting(true);
+    try {
+      const s = await startPhoneSetup(repoName);
+      setPhoneSession(s);
+    } catch (err) {
+      setError(`Could not start local phone setup server: ${String(err)}`);
+    } finally {
+      setPhoneStarting(false);
+    }
+  }, [repoName]);
+
+  // Automatically start the phone QR server when unauthenticated & on Phone QR tab
   useEffect(() => {
-    if (!polling || !deviceCode) {
+    if (!status.authenticated && authTab === "phone") {
+      launchPhoneServer();
+    }
+    return () => {
+      stopPhoneSetup().catch(() => {});
+    };
+  }, [status.authenticated, authTab]);
+
+  // Poll Phone QR setup status while waiting
+  useEffect(() => {
+    if (
+      status.authenticated ||
+      authTab !== "phone" ||
+      !phoneSession?.active ||
+      phoneSession.status !== "waiting"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const s = await getPhoneSetupStatus();
+        if (cancelled) return;
+        setPhoneSession(s);
+        if (s.status === "completed") {
+          clearInterval(timer);
+          const next = await getStatus();
+          if (cancelled) return;
+          setStatus(next);
+          onUpdated(next);
+          setNotice(
+            `Connected ${next.username} & linked private vault ${next.repo_owner}/${next.repo_name}`
+          );
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [status.authenticated, authTab, phoneSession?.active, phoneSession?.status, onUpdated]);
+
+  // OAuth Device Flow polling (Advanced tab)
+  useEffect(() => {
+    if (!oauthPolling || !deviceCode) {
       return;
     }
     let cancelled = false;
     const timer = setTimeout(async () => {
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
       const res = await pollDeviceAuth(clientId, deviceCode);
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
       if (res.status === "authorized" && res.plugin_status) {
-        setPolling(false);
+        setOauthPolling(false);
         setStatus(res.plugin_status);
-        setNotice(`Signed in as ${res.username}`);
         onUpdated(res.plugin_status);
+        setNotice(`Signed in as ${res.username}. Pick or create a private vault below.`);
       } else if (res.status === "slow_down") {
         setPollIntervalSec((prev) => Math.max(prev + 2, res.interval || 10));
       } else if (res.status === "pending") {
         setPollIntervalSec(res.interval || 5);
       } else {
-        setPolling(false);
+        setOauthPolling(false);
         setError(res.message || res.error || "GitHub login failed.");
       }
     }, pollIntervalSec * 1000);
@@ -103,7 +184,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [polling, deviceCode, pollIntervalSec, clientId]);
+  }, [oauthPolling, deviceCode, pollIntervalSec, clientId, onUpdated]);
+
+  const handleClose = () => {
+    stopPhoneSetup().catch(() => {});
+    closeModal?.();
+  };
+
+  const handleQuickConnectPat = async () => {
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const res = await quickConnectPat(patToken, repoName);
+      if (!res.ok || !res.plugin_status) {
+        setError(res.error || "Failed to connect with token.");
+        return;
+      }
+      setStatus(res.plugin_status);
+      onUpdated(res.plugin_status);
+      setNotice(
+        res.repo?.created
+          ? `Connected ${res.username} & created private ${res.repo.owner}/${res.repo.name}!`
+          : `Connected ${res.username} & linked private ${res.repo?.owner}/${res.repo?.name}!`
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckDefaultTokenFile = async (explicitPath: string = "") => {
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const res = await importTokenFromFile(explicitPath, repoName);
+      if (!res.ok || !res.plugin_status) {
+        setError(res.error || "Failed to import token file.");
+        return;
+      }
+      setStatus(res.plugin_status);
+      onUpdated(res.plugin_status);
+      setNotice(`Imported token & linked vault for ${res.username}!`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBrowseTokenFile = async () => {
+    try {
+      const res = await openFilePicker(
+        0 as FileSelectionType,
+        "/home/deck/Downloads",
+        true,
+        false
+      );
+      if (res?.realpath || res?.path) {
+        await handleCheckDefaultTokenFile(res.realpath || res.path);
+      }
+    } catch {
+      // User cancelled picker
+    }
+  };
 
   const handleStartDeviceFlow = async () => {
     setError("");
@@ -119,25 +261,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setUserCode(res.user_code);
       setVerificationUri(res.verification_uri || "https://github.com/login/device");
       setPollIntervalSec(res.interval || 5);
-      setPolling(true);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSavePat = async () => {
-    setError("");
-    setNotice("");
-    setBusy(true);
-    try {
-      const res = await savePatAuth(patToken);
-      if (!res.ok || !res.plugin_status) {
-        setError(res.error || "Failed to verify GitHub token.");
-        return;
-      }
-      setStatus(res.plugin_status);
-      setNotice(`Signed in as ${res.username}`);
-      onUpdated(res.plugin_status);
+      setOauthPolling(true);
     } finally {
       setBusy(false);
     }
@@ -148,7 +272,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setNotice("");
     setBusy(true);
     try {
-      const target = newRepoName.trim() || "decky-sync-vault";
+      const target = repoName.trim() || "decky-sync-vault";
       const res = await setupRepository(target, "", true);
       if (!res.ok || !res.plugin_status) {
         setError(res.error || "Failed to link private repository.");
@@ -168,9 +292,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleLinkExistingRepo = async () => {
-    if (!selectedRepoFullName.includes("/")) {
-      return;
-    }
+    if (!selectedRepoFullName.includes("/")) return;
     const [owner, name] = selectedRepoFullName.split("/", 2);
     setError("");
     setNotice("");
@@ -189,20 +311,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const qrValue =
-    verificationUri && userCode
-      ? verificationUri
-      : "";
-
   return (
-    <ModalRoot onCancel={closeModal} closeModal={closeModal}>
-      <div style={{ padding: "8px 4px", minWidth: "480px", maxWidth: "620px" }}>
+    <ModalRoot onCancel={handleClose} closeModal={handleClose}>
+      <div style={{ padding: "8px 4px", minWidth: "500px", maxWidth: "640px" }}>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            marginBottom: "12px",
+            marginBottom: "10px",
           }}
         >
           <div style={{ fontSize: "20px", fontWeight: 700 }}>
@@ -224,21 +341,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </span>
         </div>
 
-        <div
-          style={{
-            fontSize: "12px",
-            color: "#b8c6d1",
-            background: "rgba(255,255,255,0.05)",
-            padding: "8px 10px",
-            borderRadius: "6px",
-            marginBottom: "14px",
-          }}
-        >
-          Plugin settings often contain API keys or user tokens. Decky Sync enforces{" "}
-          <code>private: true</code> on the target GitHub repository and never pushes its
-          own auth file.
-        </div>
-
         {error && (
           <div
             style={{
@@ -248,7 +350,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               padding: "8px 10px",
               borderRadius: "6px",
               fontSize: "12px",
-              marginBottom: "12px",
+              marginBottom: "10px",
             }}
           >
             {error}
@@ -264,7 +366,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               padding: "8px 10px",
               borderRadius: "6px",
               fontSize: "12px",
-              marginBottom: "12px",
+              marginBottom: "10px",
               display: "flex",
               alignItems: "center",
               gap: "8px",
@@ -278,20 +380,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <>
             <Focusable
               flow-children="row"
-              style={{ display: "flex", gap: "8px", marginBottom: "14px" }}
+              style={{ display: "flex", gap: "8px", marginBottom: "12px" }}
             >
               <DialogButton
-                onClick={() => setAuthTab("qr")}
+                onClick={() => setAuthTab("phone")}
                 style={{
-                  flex: 1,
+                  flex: 1.2,
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
                   gap: "6px",
-                  opacity: authTab === "qr" ? 1 : 0.65,
+                  opacity: authTab === "phone" ? 1 : 0.65,
                 }}
               >
-                <FaQrcode size={13} /> QR Code Login
+                <FaMobileAlt size={13} /> Phone QR (Easiest)
               </DialogButton>
               <DialogButton
                 onClick={() => setAuthTab("pat")}
@@ -304,16 +406,174 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   opacity: authTab === "pat" ? 1 : 0.65,
                 }}
               >
-                <FaKey size={13} /> Access Token (PAT)
+                <FaKey size={12} /> Paste / File
+              </DialogButton>
+              <DialogButton
+                onClick={() => setAuthTab("oauth")}
+                style={{
+                  flex: 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "6px",
+                  opacity: authTab === "oauth" ? 1 : 0.65,
+                }}
+              >
+                <FaQrcode size={12} /> OAuth App
               </DialogButton>
             </Focusable>
 
-            {authTab === "qr" ? (
+            {authTab === "phone" && (
+              <div
+                style={{
+                  display: "flex",
+                  gap: "16px",
+                  alignItems: "center",
+                  background: "rgba(255,255,255,0.04)",
+                  border: "1px solid rgba(255,255,255,0.08)",
+                  padding: "14px",
+                  borderRadius: "8px",
+                }}
+              >
+                <div
+                  style={{
+                    background: "#ffffff",
+                    padding: "10px",
+                    borderRadius: "8px",
+                    flexShrink: 0,
+                    minWidth: "152px",
+                    minHeight: "152px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {phoneSession?.url ? (
+                    <QRCodeSVG value={phoneSession.url} size={136} />
+                  ) : (
+                    <Spinner />
+                  )}
+                </div>
+
+                <div style={{ flex: 1, fontSize: "12px", lineHeight: 1.5 }}>
+                  <div style={{ fontSize: "15px", fontWeight: 700, marginBottom: "6px" }}>
+                    No typing needed on Steam Deck
+                  </div>
+                  <div style={{ color: "#c6d4df" }}>
+                    <strong>1.</strong> Scan this QR code on your phone (same Wi-Fi).
+                    <br />
+                    <strong>2.</strong> Tap the GitHub button on the phone page &amp; copy your token.
+                    <br />
+                    <strong>3.</strong> Paste &amp; tap <em>Connect</em> — this Deck automatically links a private <code>{repoName || "decky-sync-vault"}</code> repo!
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      marginTop: "10px",
+                      gap: "8px",
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        color: "#9ca3af",
+                      }}
+                    >
+                      <Spinner />
+                      {phoneStarting
+                        ? "Starting..."
+                        : phoneSession?.status === "expired"
+                        ? "QR expired — refresh"
+                        : `Waiting (${phoneSession?.lan_ip || "LAN"})`}
+                    </span>
+                    <DialogButton
+                      onClick={launchPhoneServer}
+                      disabled={phoneStarting}
+                      style={{
+                        width: "auto",
+                        padding: "5px 10px",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
+                      <FaSync size={11} /> New QR
+                    </DialogButton>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {authTab === "pat" && (
               <div>
+                <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "8px" }}>
+                  Paste a GitHub Personal Access Token (<code>repo</code> scope), or import it from a <code>.txt</code> file—your private vault is created automatically.
+                </div>
+
+                <TextField
+                  label="GitHub Access Token"
+                  bIsPassword
+                  value={patToken}
+                  placeholder="ghp_... or github_pat_..."
+                  onChange={(e) => setPatToken(e.target.value)}
+                />
+
+                <div style={{ marginTop: "8px", marginBottom: "10px" }}>
+                  <TextField
+                    label="Private Vault Repository Name"
+                    value={repoName}
+                    placeholder="decky-sync-vault"
+                    onChange={(e) => setRepoName(e.target.value)}
+                  />
+                </div>
+
+                <DialogButton
+                  onClick={handleQuickConnectPat}
+                  disabled={busy || !patToken.trim()}
+                  style={{ width: "100%", marginBottom: "8px" }}
+                >
+                  {busy ? "Connecting & Creating Vault..." : "Connect & Auto-Setup Private Vault"}
+                </DialogButton>
+
+                <Focusable flow-children="row" style={{ display: "flex", gap: "8px" }}>
+                  <DialogButton
+                    onClick={handleBrowseTokenFile}
+                    disabled={busy}
+                    style={{
+                      flex: 1,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <FaFileImport size={12} /> Pick Token File
+                  </DialogButton>
+                  <DialogButton
+                    onClick={() => handleCheckDefaultTokenFile("")}
+                    disabled={busy}
+                    style={{ flex: 1 }}
+                  >
+                    Import Downloads/decky-sync-token.txt
+                  </DialogButton>
+                </Focusable>
+              </div>
+            )}
+
+            {authTab === "oauth" && (
+              <div>
+                <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "8px" }}>
+                  Advanced: Sign in via a custom GitHub OAuth App (Device Flow enabled). For zero-config setup, use <strong>Phone QR</strong> instead.
+                </div>
                 {!status.has_default_client_id && (
                   <div style={{ marginBottom: "10px" }}>
                     <TextField
-                      label="GitHub OAuth App Client ID (Device Flow enabled)"
+                      label="GitHub OAuth App Client ID"
                       value={clientId}
                       placeholder="Ov23li..."
                       onChange={(e) => setClientId(e.target.value)}
@@ -321,13 +581,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </div>
                 )}
 
-                {!polling && !userCode ? (
+                {!oauthPolling && !userCode ? (
                   <DialogButton
                     onClick={handleStartDeviceFlow}
                     disabled={busy}
                     style={{ width: "100%" }}
                   >
-                    {busy ? "Requesting code..." : "Generate GitHub Login QR Code"}
+                    {busy ? "Requesting code..." : "Generate OAuth Device Code"}
                   </DialogButton>
                 ) : (
                   <div
@@ -348,62 +608,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         flexShrink: 0,
                       }}
                     >
-                      <QRCodeSVG value={qrValue} size={132} />
+                      <QRCodeSVG value={verificationUri} size={120} />
                     </div>
                     <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "4px" }}>
-                        Scan with your phone or visit:
-                      </div>
-                      <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "10px" }}>
-                        {verificationUri}
-                      </div>
-                      <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "4px" }}>
-                        Enter 8-character code:
-                      </div>
+                      <div style={{ fontSize: "12px", color: "#b8c6d1" }}>{verificationUri}</div>
                       <div
                         style={{
-                          fontSize: "24px",
+                          fontSize: "22px",
                           fontWeight: 800,
                           letterSpacing: "3px",
                           color: "#66c0f4",
-                          marginBottom: "10px",
+                          margin: "6px 0",
                         }}
                       >
                         {userCode}
                       </div>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                          fontSize: "12px",
-                          color: "#9ca3af",
-                        }}
-                      >
-                        <Spinner /> Waiting for GitHub approval...
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#9ca3af" }}>
+                        <Spinner /> Waiting for approval...
                       </div>
                     </div>
                   </div>
                 )}
-              </div>
-            ) : (
-              <div>
-                <TextField
-                  label="GitHub Personal Access Token (repo / private read-write scope)"
-                  bIsPassword
-                  value={patToken}
-                  placeholder="ghp_... or github_pat_..."
-                  onChange={(e) => setPatToken(e.target.value)}
-                />
-                <div style={{ marginTop: "10px" }}>
-                  <DialogButton
-                    onClick={handleSavePat}
-                    disabled={busy || !patToken.trim()}
-                    style={{ width: "100%" }}
-                  >
-                    {busy ? "Verifying token..." : "Verify & Sign In"}
-                  </DialogButton>
-                </div>
               </div>
             )}
           </>
@@ -413,6 +638,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               style={{
                 fontSize: "13px",
                 marginBottom: "12px",
+                padding: "10px 12px",
+                background: "rgba(74, 222, 128, 0.08)",
+                border: "1px solid rgba(74, 222, 128, 0.3)",
+                borderRadius: "8px",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -428,12 +657,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               )}
             </div>
 
-            <div style={{ marginBottom: "14px" }}>
+            <div style={{ marginBottom: "12px" }}>
               <TextField
-                label="Create or Link Private Vault Repository"
-                value={newRepoName}
+                label="Private Vault Repository Name"
+                value={repoName}
                 placeholder="decky-sync-vault"
-                onChange={(e) => setNewRepoName(e.target.value)}
+                onChange={(e) => setRepoName(e.target.value)}
               />
               <div style={{ marginTop: "8px" }}>
                 <DialogButton
@@ -443,7 +672,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 >
                   {busy
                     ? "Setting up repository..."
-                    : `Create / Link Private "${newRepoName.trim() || "decky-sync-vault"}"`}
+                    : status.repo_configured
+                    ? `Switch / Create Private "${repoName.trim() || "decky-sync-vault"}"`
+                    : `Create / Link Private "${repoName.trim() || "decky-sync-vault"}"`}
                 </DialogButton>
               </div>
             </div>
@@ -452,12 +683,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div
                 style={{
                   borderTop: "1px solid rgba(255,255,255,0.1)",
-                  paddingTop: "12px",
-                  marginBottom: "12px",
+                  paddingTop: "10px",
+                  marginBottom: "10px",
                 }}
               >
                 <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "6px" }}>
-                  Or pick an existing private repository:
+                  Or choose an existing private repository:
                 </div>
                 <Focusable
                   flow-children="row"
@@ -488,7 +719,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             )}
 
-            <DialogButton onClick={closeModal} style={{ width: "100%", marginTop: "8px" }}>
+            <DialogButton onClick={handleClose} style={{ width: "100%", marginTop: "8px" }}>
               Done
             </DialogButton>
           </div>

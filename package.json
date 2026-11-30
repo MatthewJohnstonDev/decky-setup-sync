@@ -1,6 +1,6 @@
 {
   "name": "decky-sync",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Decky Loader v3+ plugin that snapshots installed plugins and settings per device to a private GitHub vault and syncs setups across SteamOS devices.",
   "type": "module",
   "main": "dist/index.js",
