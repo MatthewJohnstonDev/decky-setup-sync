@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import socket
+import ssl
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,48 @@ def slugify_device_id(value: str) -> str:
     cleaned = re.sub(r"[^a-z0-9-]+", "-", (value or "").strip().lower())
     cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
     return cleaned or "steamos-device"
+
+
+_SSL_CONTEXT: ssl.SSLContext | None = None
+SYSTEM_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+)
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Build a verified SSLContext using certifi or SteamOS/Linux CA bundles."""
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is not None:
+        return _SSL_CONTEXT
+
+    candidates: list[str] = []
+    try:
+        import certifi  # type: ignore
+
+        where = certifi.where()
+        if where:
+            candidates.append(where)
+    except Exception:
+        pass
+
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca:
+        candidates.append(env_ca)
+
+    candidates.extend(SYSTEM_CA_BUNDLES)
+
+    for ca_path in candidates:
+        try:
+            if Path(ca_path).is_file():
+                _SSL_CONTEXT = ssl.create_default_context(cafile=ca_path)
+                return _SSL_CONTEXT
+        except OSError:
+            continue
+
+    _SSL_CONTEXT = ssl.create_default_context()
+    return _SSL_CONTEXT
 
 
 def detect_hardware_product() -> str:

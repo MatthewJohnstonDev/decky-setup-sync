@@ -351,6 +351,15 @@ class DeckySyncTestSuite(unittest.TestCase):
         finally:
             svc.stop_phone_setup()
 
+    def test_build_ssl_context_strict_verification(self) -> None:
+        import ssl
+        from py_modules.config import build_ssl_context
+
+        ctx = build_ssl_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ from .config import (
     HARDWARE_SENSITIVE_KEYWORDS,
     SELF_PLUGIN_NAMES,
     DeckyPaths,
+    build_ssl_context,
     read_json_file,
 )
 from .packager import compute_settings_hashes
@@ -40,7 +41,7 @@ def fetch_store_catalog(
         if opener is not None:
             raw = opener(req, timeout)
         else:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
                 raw = resp.read()
         data = json.loads(raw.decode("utf-8"))
         return data if isinstance(data, list) else []

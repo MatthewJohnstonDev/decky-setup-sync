@@ -14,7 +14,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import SELF_PLUGIN_NAMES, DeckyPaths, atomic_write_json, read_json_file
+from .config import (
+    SELF_PLUGIN_NAMES,
+    DeckyPaths,
+    atomic_write_json,
+    build_ssl_context,
+    read_json_file,
+)
 from .github_client import GitHubClient
 
 DownloadFn = Callable[[str, float], bytes]
@@ -41,7 +47,7 @@ def _default_download(url: str, timeout: float = 30.0) -> bytes:
         },
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
         return resp.read()
 
 

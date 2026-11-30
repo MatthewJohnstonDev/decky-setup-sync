@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from .config import VAULT_SCHEMA_VERSION
+from .config import VAULT_SCHEMA_VERSION, build_ssl_context
 
 
 class GitHubError(Exception):
@@ -40,7 +40,7 @@ def _default_transport(
 ) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
