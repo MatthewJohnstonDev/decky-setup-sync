@@ -34,7 +34,7 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 
 ## Shared Master + Per-Device Backups
 
-Decky Sync (`v1.2.0`) combines a Git-like **Shared Master Baseline** with isolated **Per-Device Backups**:
+Decky Sync combines a Git-like **Shared Master Baseline** with isolated **Per-Device Backups**:
 
 - **Shared Master (`master/`)**: Holds your approved baseline plugin setup across devices, complete with a revision counter (`Rev N`) and **Publish Log** recording which device published and when.
 - **Pull-Before-Push Out-of-Date Guard**: Compares your device's synced revision against Master before publishing and warns you if another device published newer changes so you can pull first. A selective pull keeps the warning if shared changes are still pending, and undo restores the previous synced revision.
