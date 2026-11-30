@@ -1,0 +1,11 @@
+{
+  "name": "Decky Sync",
+  "author": "MatthewJohnstonDev",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["sync", "backup", "github", "plugins", "settings", "restore", "multi-device"],
+    "description": "Snapshot your installed Decky Loader plugins and settings to a private GitHub repository and selectively sync setups across SteamOS devices with an interactive Pull Wizard.",
+    "image": ""
+  }
+}

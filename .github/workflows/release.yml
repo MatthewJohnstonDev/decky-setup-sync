@@ -1,0 +1,64 @@
+name: Build and Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Typecheck TypeScript
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        run: npm run test:frontend
+
+      - name: Run Python backend unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build plugin bundle
+        run: npm run build
+
+      - name: Package plugin ZIP
+        run: |
+          command -v zip >/dev/null || (sudo apt-get update && sudo apt-get install -y zip)
+          npm run package
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/decky-sync.zip --clobber
+          else
+            gh release create "$TAG" build/decky-sync.zip --title "$TAG" --generate-notes
+          fi

@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import (
+    HARDWARE_SENSITIVE_KEYWORDS,
+    SELF_PLUGIN_NAMES,
+    DeckyPaths,
+    read_json_file,
+)
+from .packager import compute_settings_hashes
+
+STORE_ENDPOINTS = {
+    "stable": "https://plugins.deckbrew.xyz/plugins",
+    "testing": "https://testing.deckbrew.xyz/plugins",
+}
+
+
+def fetch_store_catalog(
+    channel: str = "stable",
+    timeout: float = 15.0,
+    opener: Callable[[urllib.request.Request, float], bytes] | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch official Decky Store plugin catalog, returning [] on offline/network failures."""
+    url = STORE_ENDPOINTS.get(channel, STORE_ENDPOINTS["stable"])
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-sync)",
+        },
+        method="GET",
+    )
+    try:
+        if opener is not None:
+            raw = opener(req, timeout)
+        else:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, list) else []
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return []
+
+
+def _normalize_key(value: str) -> str:
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+def _is_hardware_sensitive(folder_name: str, package_name: str, display_name: str, tags: list[str]) -> bool:
+    haystack = " ".join([folder_name, package_name, display_name, *tags]).lower()
+    return any(keyword in haystack for keyword in HARDWARE_SENSITIVE_KEYWORDS)
+
+
+def resolve_settings_directory(
+    settings_root: Path,
+    *,
+    folder_name: str,
+    package_name: str,
+    display_name: str,
+) -> Path | None:
+    """Resolve matching $DECKY_HOME/settings/<dir> checking folder name, package name, and display name."""
+    if not settings_root.is_dir():
+        return None
+    candidates = [folder_name, package_name, display_name]
+    for candidate in candidates:
+        if candidate:
+            direct = settings_root / candidate
+            if direct.is_dir():
+                return direct
+
+    normalized_targets = {_normalize_key(c) for c in candidates if c}
+    for entry in sorted(settings_root.iterdir()):
+        if entry.is_dir() and _normalize_key(entry.name) in normalized_targets:
+            return entry
+    return None
+
+
+def _build_store_lookup(store_catalog: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    for entry in store_catalog:
+        if not isinstance(entry, dict):
+            continue
+        for key_field in ("name", "id"):
+            val = str(entry.get(key_field, "")).strip()
+            if val:
+                lookup[_normalize_key(val)] = entry
+        source = str(entry.get("source", "")).strip().rstrip("/")
+        if "/" in source:
+            repo_tail = source.split("/")[-1]
+            if repo_tail:
+                lookup.setdefault(_normalize_key(repo_tail), entry)
+    return lookup
+
+
+def _match_store_version(
+    store_entry: dict[str, Any],
+    installed_version: str,
+) -> dict[str, Any] | None:
+    versions = store_entry.get("versions")
+    if not isinstance(versions, list):
+        return None
+    normalized_installed = installed_version.lstrip("v").strip()
+    for ver in versions:
+        if not isinstance(ver, dict):
+            continue
+        ver_name = str(ver.get("name", "")).lstrip("v").strip()
+        if ver_name == normalized_installed:
+            return ver
+    return None
+
+
+def scan_local_plugins(
+    paths: DeckyPaths,
+    *,
+    store_catalog: list[dict[str, Any]] | None = None,
+    store_channel: str = "stable",
+) -> list[dict[str, Any]]:
+    """Scan installed Decky plugins & settings directories (excluding decky-sync itself)."""
+    if not paths.plugins_dir.is_dir():
+        return []
+
+    catalog = store_catalog if store_catalog is not None else fetch_store_catalog(channel=store_channel)
+    store_lookup = _build_store_lookup(catalog)
+    results: list[dict[str, Any]] = []
+
+    for entry in sorted(paths.plugins_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir():
+            continue
+        folder_name = entry.name
+        if folder_name.lower() in SELF_PLUGIN_NAMES or folder_name.startswith("."):
+            continue
+
+        plugin_json = read_json_file(entry / "plugin.json", {})
+        package_json = read_json_file(entry / "package.json", {})
+        if not isinstance(plugin_json, dict) or not plugin_json:
+            # Ignore non-plugin utility folders
+            continue
+
+        display_name = str(plugin_json.get("name") or folder_name).strip()
+        package_name = str(package_json.get("name") or folder_name.lower()).strip()
+        version = str(package_json.get("version") or plugin_json.get("version") or "0.0.0").strip()
+        author = str(plugin_json.get("author") or package_json.get("author") or "Unknown").strip()
+        flags = plugin_json.get("flags") if isinstance(plugin_json.get("flags"), list) else []
+        requires_root = "root" in [str(f).strip().lower() for f in flags]
+        publish = plugin_json.get("publish") if isinstance(plugin_json.get("publish"), dict) else {}
+        tags = publish.get("tags") if isinstance(publish.get("tags"), list) else []
+
+        settings_dir = resolve_settings_directory(
+            paths.all_settings_dir,
+            folder_name=folder_name,
+            package_name=package_name,
+            display_name=display_name,
+        )
+        settings_hashes = compute_settings_hashes(settings_dir)
+        settings_folder = settings_dir.name if settings_dir else folder_name
+
+        # Match against Decky Store API
+        store_entry = None
+        for candidate in (display_name, folder_name, package_name):
+            norm = _normalize_key(candidate)
+            if norm in store_lookup:
+                store_entry = store_lookup[norm]
+                break
+
+        source_type = "sideloaded"
+        upstream_repo = ""
+        download_url = ""
+        sha256_hash = ""
+        resolved_channel = store_channel
+
+        if store_entry is not None:
+            upstream_repo = str(store_entry.get("source", "")).strip()
+            matched_ver = _match_store_version(store_entry, version)
+            if matched_ver is not None:
+                ver_hash = str(matched_ver.get("hash", "")).strip()
+                artifact = str(matched_ver.get("artifact", "")).strip()
+                if not artifact and ver_hash:
+                    artifact = f"https://cdn.tzatzikiweeb.moe/file/steam-deck-homebrew/versions/{ver_hash}.zip"
+                if artifact:
+                    source_type = "store"
+                    download_url = artifact
+                    sha256_hash = ver_hash
+
+        results.append(
+            {
+                "folder_name": folder_name,
+                "package_name": package_name,
+                "display_name": display_name,
+                "version": version,
+                "author": author,
+                "source_type": source_type,
+                "store_channel": resolved_channel,
+                "upstream_repo": upstream_repo,
+                "download_url": download_url,
+                "sha256": sha256_hash,
+                "requires_root": requires_root,
+                "hardware_sensitive": _is_hardware_sensitive(
+                    folder_name, package_name, display_name, [str(t) for t in tags]
+                ),
+                "settings_folder": settings_folder,
+                "has_settings": bool(settings_hashes),
+                "settings_hashes": settings_hashes,
+            }
+        )
+
+    return results
+
+
+def build_device_manifest(
+    config: dict[str, Any],
+    *,
+    hardware_product: str,
+    steamos_version: str,
+    decky_version: str,
+    plugin_count: int,
+    last_pushed_at: str | None = None,
+) -> dict[str, Any]:
+    timestamp = last_pushed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "device_id": config["device_id"],
+        "display_name": config["display_name"],
+        "hardware_product": hardware_product,
+        "steamos_version": steamos_version,
+        "decky_version": decky_version,
+        "last_pushed_at": timestamp,
+        "plugin_count": plugin_count,
+    }
