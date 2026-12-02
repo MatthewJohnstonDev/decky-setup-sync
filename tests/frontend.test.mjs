@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   buildDefaultSelections,
-  formatMasterStatusBadge,
   formatRelativeTime,
   formatSettingsDiffDetails,
   getStatusColor,
@@ -98,7 +97,7 @@ const SAMPLE_ITEMS = [
 
 test("formatRelativeTime formats ISO timestamps accurately", () => {
   const now = Date.UTC(2026, 10, 30, 9, 0, 0);
-  assert.equal(formatRelativeTime("", now), "Never pushed");
+  assert.equal(formatRelativeTime("", now), "Never backed up");
   assert.equal(formatRelativeTime("2026-11-30T08:59:30Z", now), "Just now");
   assert.equal(formatRelativeTime("2026-11-30T08:45:00Z", now), "15m ago");
   assert.equal(formatRelativeTime("2026-11-30T06:00:00Z", now), "3h ago");
@@ -131,52 +130,8 @@ test("buildDefaultSelections, groupDiffItems, and summarizePullPlan", () => {
 
 test("labels, colors, and settings diff formatting", () => {
   assert.equal(getStatusLabel("missing_locally"), "Missing Locally");
+  assert.equal(getStatusLabel("identical"), "Identical");
   assert.equal(getStatusColor("identical"), "#4ade80");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[0]), "+1 new · ~1 changed");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
-});
-
-test("formatMasterStatusBadge reflects empty, behind, and up-to-date states", () => {
-  const now = 1_700_000_000_000;
-  const recentIso = new Date(now - 5 * 60_000).toISOString();
-
-  const empty = formatMasterStatusBadge(null, now);
-  assert.equal(empty.tone, "empty");
-  assert.match(empty.text, /Not published yet/);
-
-  const behind = formatMasterStatusBadge(
-    {
-      ok: true,
-      exists: true,
-      revision: 3,
-      local_rev: 1,
-      is_behind: true,
-      last_published_by_name: "Living Room",
-      updated_at: recentIso,
-      plugin_count: 8,
-      publish_log: [],
-    },
-    now
-  );
-  assert.equal(behind.tone, "ahead");
-  assert.match(behind.text, /Master Updated/);
-  assert.match(behind.text, /Rev 3 by Living Room/);
-
-  const synced = formatMasterStatusBadge(
-    {
-      ok: true,
-      exists: true,
-      revision: 3,
-      local_rev: 3,
-      is_behind: false,
-      last_published_by_name: "Deck OLED",
-      updated_at: recentIso,
-      plugin_count: 8,
-      publish_log: [],
-    },
-    now
-  );
-  assert.equal(synced.tone, "synced");
-  assert.match(synced.text, /In Sync/);
-  assert.match(synced.text, /Master Rev 3/);
 });

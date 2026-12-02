@@ -1,4 +1,4 @@
-import type { DiffItem, DiffStatus, MasterStatus, PullSelection } from "../types";
+import type { DiffItem, DiffStatus, PullSelection } from "../types";
 
 export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "missing_locally",
@@ -10,7 +10,7 @@ export const DIFF_GROUP_ORDER: DiffStatus[] = [
 
 export function formatRelativeTime(isoTimestamp: string, nowMs: number = Date.now()): string {
   if (!isoTimestamp) {
-    return "Never pushed";
+    return "Never backed up";
   }
   const parsed = Date.parse(isoTimestamp);
   if (Number.isNaN(parsed)) {
@@ -46,7 +46,7 @@ export function getStatusLabel(status: DiffStatus): string {
     case "local_only":
       return "Local Only";
     case "identical":
-      return "Already in Sync";
+      return "Identical";
   }
 }
 
@@ -188,35 +188,4 @@ export function formatSettingsDiffDetails(item: DiffItem): string {
     parts.push(`-${removed.length} local extra`);
   }
   return parts.join(" · ");
-}
-
-export interface MasterStatusBadgeInfo {
-  tone: "ahead" | "synced" | "empty";
-  text: string;
-}
-
-export function formatMasterStatusBadge(
-  master: MasterStatus | null | undefined,
-  nowMs: number = Date.now()
-): MasterStatusBadgeInfo {
-  if (!master || !master.ok || !master.exists) {
-    return {
-      tone: "empty",
-      text: "Shared Master: Not published yet",
-    };
-  }
-  const rev = master.revision ?? 0;
-  const by = master.last_published_by_name || master.last_published_by_id || "another device";
-  const when = master.updated_at ? formatRelativeTime(master.updated_at, nowMs) : "";
-  if (master.is_behind) {
-    const behindText = when ? `Rev ${rev} by ${by} · ${when}` : `Rev ${rev} by ${by}`;
-    return {
-      tone: "ahead",
-      text: `Master Updated (${behindText})`,
-    };
-  }
-  return {
-    tone: "synced",
-    text: when ? `In Sync · Master Rev ${rev} (${when})` : `In Sync · Master Rev ${rev}`,
-  };
 }

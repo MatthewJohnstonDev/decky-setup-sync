@@ -304,8 +304,6 @@ class ConfigStore:
             "oauth_client_id": DEFAULT_GITHUB_CLIENT_ID,
             "last_pushed_at": "",
             "excluded_plugins": [],
-            "device_specific_plugins": [],
-            "last_synced_master_rev": 0,
         }
 
     def load_config(self) -> dict[str, Any]:
@@ -320,12 +318,6 @@ class ConfigStore:
             cfg["store_channel"] = "stable"
         if not isinstance(cfg["excluded_plugins"], list):
             cfg["excluded_plugins"] = []
-        if not isinstance(cfg["device_specific_plugins"], list):
-            cfg["device_specific_plugins"] = []
-        try:
-            cfg["last_synced_master_rev"] = max(0, int(cfg.get("last_synced_master_rev") or 0))
-        except (TypeError, ValueError):
-            cfg["last_synced_master_rev"] = 0
         return cfg
 
     def save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -341,8 +333,6 @@ class ConfigStore:
             "oauth_client_id",
             "last_pushed_at",
             "excluded_plugins",
-            "device_specific_plugins",
-            "last_synced_master_rev",
         ):
             if key in updates and updates[key] is not None:
                 cfg[key] = updates[key]
@@ -352,12 +342,6 @@ class ConfigStore:
             cfg["store_channel"] = "stable"
         if not isinstance(cfg["excluded_plugins"], list):
             cfg["excluded_plugins"] = []
-        if not isinstance(cfg["device_specific_plugins"], list):
-            cfg["device_specific_plugins"] = []
-        try:
-            cfg["last_synced_master_rev"] = max(0, int(cfg.get("last_synced_master_rev") or 0))
-        except (TypeError, ValueError):
-            cfg["last_synced_master_rev"] = 0
         atomic_write_json(self.paths.config_path, cfg, mode=0o600)
         return cfg
 
@@ -414,8 +398,6 @@ class ConfigStore:
             "store_channel": cfg["store_channel"],
             "last_pushed_at": cfg["last_pushed_at"],
             "excluded_plugins": cfg["excluded_plugins"],
-            "device_specific_plugins": cfg["device_specific_plugins"],
-            "last_synced_master_rev": cfg["last_synced_master_rev"],
             "authenticated": bool(auth["access_token"]),
             "username": auth["username"],
             "auth_mode": auth["auth_mode"],

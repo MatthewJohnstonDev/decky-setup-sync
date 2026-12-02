@@ -32,14 +32,13 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 2. **OAuth App:** Enter the client ID of a GitHub OAuth App with Device Flow enabled, generate a device code, and scan the QR code to enter it on GitHub. After signing in, create or link your private vault.
 3. **Paste / File:** Paste a personal access token directly on the Deck, or import a token file such as `~/Downloads/decky-sync-token.txt`. Decky Sync creates or links your private vault.
 
-## Shared Master + Per-Device Backups
+## How It Works
 
-Decky Sync combines a Git-like **Shared Master Baseline** with isolated **Per-Device Backups**:
+Decky Sync is a per-device **backup and import/export tool** backed by a private GitHub repository:
 
-- **Shared Master (`master/`)**: Holds your approved baseline plugin setup across devices, complete with a revision counter (`Rev N`) and **Publish Log** recording which device published and when.
-- **Pull-Before-Push Out-of-Date Guard**: Compares your device's synced revision against Master before publishing and warns you if another device published newer changes so you can pull first. A selective pull keeps the warning if shared changes are still pending, and undo restores the previous synced revision.
-- **Device-Specific Plugin Pins**: Mark hardware-specific plugins (such as TDP/fan tools) as **Device-Specific**. They are included in that device's own backup under `devices/<device-id>/`, automatically excluded from Master publishes, and left unchecked during Master pulls.
-- **Per-Device Backups (`devices/<device-id>/`)**: Every device keeps its own full isolated snapshot (including device-specific plugins) that you can push or restore anytime.
+- **Per-Device Folders (`devices/<device-id>/`)**: Each device backs up its installed plugins and settings into its own isolated folder—no shared master folder or sync conflicts.
+- **Backup This Device**: Upload your current plugins and settings (with optional plugin exclusions) into `devices/<this-device>/`.
+- **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
 
 Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory.
 
@@ -48,16 +47,6 @@ Settings imports preserve local files that are absent from incomplete or legacy 
 ```text
 decky-sync-vault/
 ├── vault.json
-├── master/
-│   ├── master.json
-│   └── plugins/
-│       ├── SDH-CssLoader/
-│       │   ├── meta.json
-│       │   └── settings/
-│       └── Custom-Sideload-Plugin/
-│           ├── meta.json
-│           ├── plugin.zip
-│           └── settings/
 └── devices/
     ├── steam-deck-oled/
     │   ├── device.json
@@ -65,7 +54,10 @@ decky-sync-vault/
     │       ├── SDH-CssLoader/
     │       │   ├── meta.json
     │       │   └── settings/
-    │       └── PowerTools/          # Optional device-specific plugin
+    │       └── Custom-Sideload-Plugin/
+    │           ├── meta.json
+    │           ├── plugin.zip
+    │           └── settings/
     └── living-room-steamos/
         └── ...
 ```

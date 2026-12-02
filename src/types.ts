@@ -29,8 +29,6 @@ export interface PluginStatus {
   store_channel: StoreChannel;
   last_pushed_at: string;
   excluded_plugins: string[];
-  device_specific_plugins: string[];
-  last_synced_master_rev: number;
   authenticated: boolean;
   username: string;
   auth_mode: string;
@@ -120,7 +118,6 @@ export interface DiffItem {
   requires_root: boolean;
   hardware_sensitive: boolean;
   hardware_warning: boolean;
-  device_specific?: boolean;
   can_install: boolean;
   local_version: string | null;
   remote_version: string | null;
@@ -136,14 +133,6 @@ export interface DiffItem {
 export interface DeviceDiffResponse {
   ok: boolean;
   error?: string;
-  is_master?: boolean;
-  master?: {
-    revision: number;
-    updated_at: string;
-    last_published_by_id: string;
-    last_published_by_name: string;
-    plugin_count: number;
-  } | null;
   local_device?: DeviceManifest;
   remote_device?: DeviceManifest;
   hardware_mismatch?: boolean;
@@ -190,45 +179,5 @@ export interface PushResult {
   excluded_count?: number;
   warnings?: PushWarning[];
   last_pushed_at?: string;
-  plugin_status?: PluginStatus;
-}
-
-export interface MasterPublishLogEntry {
-  revision: number;
-  device_id: string;
-  display_name: string;
-  published_at: string;
-  mode: string;
-  published_count: number;
-  removed_count: number;
-  summary: string;
-}
-
-export interface MasterStatus {
-  ok: boolean;
-  error?: string;
-  exists?: boolean;
-  revision?: number;
-  local_rev?: number;
-  is_behind?: boolean;
-  ahead_by?: number;
-  updated_at?: string;
-  last_published_by_id?: string;
-  last_published_by_name?: string;
-  plugin_count?: number;
-  publish_log?: MasterPublishLogEntry[];
-}
-
-export interface PublishMasterResult {
-  ok: boolean;
-  behind?: boolean;
-  error?: string;
-  revision?: number;
-  commit_sha?: string;
-  uploaded_blobs?: number;
-  reused_blobs?: number;
-  published_count?: number;
-  warnings?: PushWarning[];
-  master_status?: MasterStatus;
   plugin_status?: PluginStatus;
 }

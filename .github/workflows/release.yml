@@ -57,9 +57,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG" | sed '/./,$!d')"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-sync.zip --clobber
-            gh release edit "$TAG" --draft=false --title "$TAG"
+            if [ -n "$TAG_NOTES" ]; then
+              gh release edit "$TAG" --draft=false --title "$TAG" --notes "$TAG_NOTES"
+            else
+              gh release edit "$TAG" --draft=false --title "$TAG"
+            fi
           else
-            gh release create "$TAG" build/decky-sync.zip --title "$TAG" --generate-notes
+            if [ -n "$TAG_NOTES" ]; then
+              gh release create "$TAG" build/decky-sync.zip --title "$TAG" --notes "$TAG_NOTES"
+            else
+              gh release create "$TAG" build/decky-sync.zip --title "$TAG" --generate-notes
+            fi
           fi

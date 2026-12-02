@@ -25,7 +25,7 @@ export default definePlugin(() => {
             } settings from ${receipt.source_display_name || receipt.source_device_id}.`;
 
       toaster.toast({
-        title: receipt.action === "rollback" ? "Decky Sync Rollback Complete" : "Decky Sync Complete",
+        title: receipt.action === "rollback" ? "Decky Sync Rollback Complete" : "Decky Sync Import Complete",
         body,
         duration: 6000,
       });

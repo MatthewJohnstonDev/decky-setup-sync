@@ -146,7 +146,6 @@ def create_rollback_snapshot(
     affected_plugins: list[str],
     affected_settings: list[str],
     remote_device_id: str,
-    previous_master_rev: int | None = None,
 ) -> Path:
     """Save pre-pull plugins & settings folders into $DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz."""
     paths.runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -192,8 +191,6 @@ def create_rollback_snapshot(
             "existed_plugins": existed_plugins,
             "existed_settings": existed_settings,
         }
-        if previous_master_rev is not None:
-            manifest["previous_master_rev"] = previous_master_rev
         manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
         info = tarfile.TarInfo(name="_rollback_manifest.json")
         info.size = len(manifest_bytes)
@@ -308,7 +305,6 @@ def restore_rollback_snapshot(
 
     return {
         "restored": True,
-        "previous_master_rev": manifest.get("previous_master_rev"),
         "receipt": receipt,
         "restart_scheduled": restarted,
     }
@@ -326,8 +322,6 @@ def apply_pull_plan(
     progress_cb: ProgressCb | None = None,
     download_fn: DownloadFn | None = None,
     trigger_restart: bool = True,
-    previous_master_rev: int | None = None,
-    on_applied: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Stage and verify downloads, back up local files, then apply and restart."""
     dl = download_fn or _default_download
@@ -374,7 +368,7 @@ def apply_pull_plan(
 
     rollback_ready = False
     receipt_written = False
-    previous_receipt = read_json_file(paths.receipt_path, None) if on_applied else None
+    previous_receipt = read_json_file(paths.receipt_path, None)
     try:
         # Phase 1: Stage & verify everything BEFORE touching $DECKY_HOME
         for sel in active_items:
@@ -454,7 +448,6 @@ def apply_pull_plan(
             affected_plugins=affected_plugins,
             affected_settings=affected_settings,
             remote_device_id=remote_device_id,
-            previous_master_rev=previous_master_rev,
         )
         rollback_ready = True
 
@@ -512,8 +505,6 @@ def apply_pull_plan(
         }
         atomic_write_json(paths.receipt_path, receipt)
         receipt_written = True
-        if on_applied is not None:
-            on_applied()
     except Exception as exc:
         if not rollback_ready:
             raise

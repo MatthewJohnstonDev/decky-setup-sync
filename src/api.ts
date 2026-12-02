@@ -5,9 +5,7 @@ import type {
   DeviceDiffResponse,
   DeviceManifest,
   GitHubPrivateRepo,
-  MasterStatus,
   PluginStatus,
-  PublishMasterResult,
   PullProgress,
   PullSelection,
   PushResult,
@@ -16,7 +14,6 @@ import type {
 } from "./types";
 
 export const PULL_WIZARD_ROUTE = "/decky-sync/pull";
-export const MASTER_SOURCE_ID = "__master__";
 
 export const pullWizardState: {
   selectedRemoteDeviceId: string;
@@ -220,38 +217,4 @@ export async function importTokenFromFile(
     imported_from?: string;
     plugin_status?: PluginStatus;
   }>("import_token_from_file", filePath, repoName);
-}
-
-export async function getMasterStatus(): Promise<MasterStatus> {
-  return call<[], MasterStatus>("get_master_status");
-}
-
-export async function setDeviceSpecificPlugins(folders: string[]): Promise<{
-  ok: boolean;
-  plugin_status?: PluginStatus;
-}> {
-  return call<[string[]], { ok: boolean; plugin_status?: PluginStatus }>(
-    "set_device_specific_plugins",
-    folders
-  );
-}
-
-export async function publishToMaster(
-  selectedPlugins?: string[] | null,
-  removeFromMaster?: string[] | null,
-  mode: "merge" | "replace" = "merge",
-  allowBehind: boolean = false,
-  alsoBackupDevice: boolean = true
-): Promise<PublishMasterResult> {
-  return call<
-    [string[] | null | undefined, string[] | null | undefined, string, boolean, boolean],
-    PublishMasterResult
-  >(
-    "publish_to_master",
-    selectedPlugins,
-    removeFromMaster,
-    mode,
-    allowBehind,
-    alsoBackupDevice
-  );
 }

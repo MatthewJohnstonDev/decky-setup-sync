@@ -196,38 +196,3 @@ def build_device_snapshot_files(
         "included_count": len(included_plugins),
         "excluded_count": len(scanned_plugins) - len(included_plugins),
     }
-
-
-def build_master_plugin_files(
-    scanned_plugins: list[dict[str, Any]],
-    paths: DeckyPaths,
-    *,
-    included_folders: set[str] | list[str],
-    max_blob_bytes: int = MAX_BLOB_BYTES,
-) -> dict[str, Any]:
-    """Serialize selected plugins for master/plugins/<folder>/."""
-    included = set(included_folders)
-    files: dict[str, bytes] = {}
-    warnings: list[dict[str, Any]] = []
-    published_folders: list[str] = []
-
-    for plugin in scanned_plugins:
-        folder = plugin["folder_name"]
-        if folder not in included:
-            continue
-        published_folders.append(folder)
-        _serialize_plugin_files(
-            plugin,
-            paths,
-            plugin_prefix=f"master/plugins/{folder}",
-            max_blob_bytes=max_blob_bytes,
-            files=files,
-            warnings=warnings,
-        )
-
-    return {
-        "vault_file": build_vault_json(),
-        "files": files,
-        "warnings": warnings,
-        "published_folders": published_folders,
-    }

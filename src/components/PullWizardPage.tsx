@@ -15,7 +15,7 @@ import {
   FaExclamationTriangle,
   FaShieldAlt,
 } from "react-icons/fa";
-import { computeDiff, getPullProgress, MASTER_SOURCE_ID, pullWizardState, startPull } from "../api";
+import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
 import type { DeviceDiffResponse, DiffItem, PullProgress, PullSelection } from "../types";
 import {
   buildDefaultSelections,
@@ -148,7 +148,7 @@ export const PullWizardPage: React.FC = () => {
     setError("");
     const res = await startPull(remoteDeviceId, chosen, true);
     if (!res.ok) {
-      setError(res.error || "Failed to start sync job.");
+      setError(res.error || "Failed to start import job.");
       setStep("review");
     }
   };
@@ -206,22 +206,6 @@ export const PullWizardPage: React.FC = () => {
             >
               {getStatusLabel(item.status)}
             </span>
-            {item.device_specific && (
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: 700,
-                  color: "#c4b5fd",
-                  background: "rgba(139, 92, 246, 0.18)",
-                  border: "1px solid rgba(139, 92, 246, 0.4)",
-                  padding: "2px 8px",
-                  borderRadius: "999px",
-                  marginRight: "8px",
-                }}
-              >
-                Pinned Device-Specific
-              </span>
-            )}
             <span style={{ fontSize: "11px", color: "#9ca3af" }}>
               {item.source_type === "store" ? "Store" : "Sideloaded"}
               {item.requires_root ? " · Root" : ""}
@@ -352,21 +336,14 @@ export const PullWizardPage: React.FC = () => {
           <FaCloudDownloadAlt color="#66c0f4" size={22} />
           <div>
             <div style={{ fontSize: "22px", fontWeight: 800 }}>
-              {remoteDeviceId === MASTER_SOURCE_ID
-                ? "Decky Sync — Pull From Shared Master"
-                : "Decky Sync — Pull Wizard"}
+              Decky Sync — Import Wizard
             </div>
             {diff?.remote_device && diff?.local_device && (
               <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
                 From <strong>{diff.remote_device.display_name}</strong> (
-                {diff.is_master && diff.master
-                  ? `Published by ${diff.master.last_published_by_name} · ${formatRelativeTime(
-                      diff.master.updated_at
-                    )}`
-                  : `${diff.remote_device.hardware_product} · ${formatRelativeTime(
-                      diff.remote_device.last_pushed_at
-                    )}`}
-                ) → <strong>{diff.local_device.display_name}</strong> (
+                {diff.remote_device.hardware_product} ·{" "}
+                {formatRelativeTime(diff.remote_device.last_pushed_at)}) →{" "}
+                <strong>{diff.local_device.display_name}</strong> (
                 {diff.local_device.hardware_product})
               </div>
             )}
@@ -388,7 +365,7 @@ export const PullWizardPage: React.FC = () => {
             justifyContent: "center",
           }}
         >
-          <Spinner /> Fetching remote device snapshot &amp; computing diff...
+          <Spinner /> Fetching device backup &amp; computing diff...
         </div>
       )}
 
@@ -402,7 +379,7 @@ export const PullWizardPage: React.FC = () => {
             marginBottom: "14px",
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: "6px" }}>Sync Error</div>
+          <div style={{ fontWeight: 700, marginBottom: "6px" }}>Import Error</div>
           <div style={{ fontSize: "13px" }}>{error}</div>
         </div>
       )}
@@ -486,7 +463,7 @@ export const PullWizardPage: React.FC = () => {
                     onClick={() => setShowIdentical((v) => !v)}
                     style={{ width: "auto", padding: "6px 14px", marginBottom: "8px" }}
                   >
-                    {showIdentical ? "Hide" : "Show"} Already in Sync ({list.length})
+                    {showIdentical ? "Hide" : "Show"} Identical ({list.length})
                   </DialogButton>
                   {showIdentical && list.map(renderPluginRow)}
                 </div>
@@ -523,7 +500,7 @@ export const PullWizardPage: React.FC = () => {
           }}
         >
           <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "8px" }}>
-            Review Pull Plan
+            Review Import Plan
           </div>
           <div style={{ fontSize: "14px", color: "#c6d4df", marginBottom: "14px" }}>
             {planSummary.summaryText}
@@ -607,7 +584,7 @@ export const PullWizardPage: React.FC = () => {
           }}
         >
           <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "12px" }}>
-            Applying Sync Plan
+            Applying Import Plan
           </div>
           <ProgressBarWithInfo
             nProgress={progress?.percent ?? 10}
@@ -628,12 +605,12 @@ export const PullWizardPage: React.FC = () => {
               <FaCheckCircle />{" "}
               {progress.restart_scheduled
                 ? "Decky Loader is restarting now. You will see a confirmation toast shortly."
-                : "Sync complete!"}
+                : "Import complete!"}
             </div>
           )}
           {progress?.status === "failed" && (
             <div style={{ marginTop: "14px", color: "#fca5a5", fontSize: "13px" }}>
-              Sync failed cleanly before modifying Decky: {progress.error}
+              Import failed cleanly before modifying Decky: {progress.error}
               <div style={{ marginTop: "10px" }}>
                 <DialogButton onClick={() => setStep("review")}>
                   Back to Review

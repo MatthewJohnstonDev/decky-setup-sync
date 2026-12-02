@@ -35,10 +35,10 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
     <ModalRoot onCancel={closeModal} closeModal={closeModal}>
       <div style={{ padding: "8px 4px", minWidth: "460px", maxWidth: "600px" }}>
         <div style={{ fontSize: "19px", fontWeight: 700, marginBottom: "6px" }}>
-          Choose Plugins to Include in Snapshot
+          Choose Plugins to Include in Backup
         </div>
         <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "12px" }}>
-          Unchecked plugins are excluded from this device&apos;s snapshot in GitHub.
+          Unchecked plugins are excluded from this device&apos;s backup folder in GitHub.
         </div>
 
         <div
@@ -93,7 +93,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
             }}
             style={{ flex: 2 }}
           >
-            Push Snapshot ({includedCount}/{plugins.length})
+            Backup Selected ({includedCount}/{plugins.length})
           </DialogButton>
           <DialogButton onClick={closeModal} style={{ flex: 1 }}>
             Cancel
