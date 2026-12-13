@@ -40,7 +40,11 @@ Decky Sync is a per-device **backup and import/export tool** backed by a private
 - **Backup This Device**: Upload your current plugins and settings (with optional plugin exclusions) into `devices/<this-device>/`.
 - **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
 
-Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory.
+The wizard uses saved file hashes for the preview and downloads selected settings when you apply the import. Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops the import before any local files change.
+
+Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Backups skip symbolic links.
+
+Only use a vault whose writers you trust. Anyone who can read it can see backed-up settings, and imported plugins can run with root access. Store downloads require an HTTPS link and a SHA-256 checksum. If an older backup lacks these, make a fresh backup on the source device.
 
 ## Repository Vault Structure
 

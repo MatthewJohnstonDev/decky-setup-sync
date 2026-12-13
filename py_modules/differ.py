@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .config import valid_store_artifact
+
 
 def _compute_settings_file_diff(
     local_hashes: dict[str, str],
@@ -61,7 +63,7 @@ def compute_device_diff(
     for folder_name in sorted(remote_by_folder.keys(), key=str.lower):
         remote = remote_by_folder[folder_name]
         local = local_by_folder.get(folder_name)
-        hardware_sensitive = bool(remote.get("hardware_sensitive", False))
+        hardware_sensitive = bool(remote.get("hardware_sensitive") or (local and local.get("hardware_sensitive")))
         block_default = hardware_sensitive and hw_mismatch
 
         settings_diff = _compute_settings_file_diff(
@@ -93,7 +95,10 @@ def compute_device_diff(
             default_import_settings = False
 
         counts[status] += 1
-        can_install = bool(remote.get("download_url") or remote.get("plugin_zip_blob_sha"))
+        can_install = bool(remote.get("plugin_zip_blob_sha")) or (
+            remote.get("source_type") == "store"
+            and valid_store_artifact(remote.get("download_url") or "", remote.get("sha256") or "")
+        )
 
         items.append(
             {

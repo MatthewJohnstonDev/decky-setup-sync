@@ -10,6 +10,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 VAULT_SCHEMA_VERSION = 2
 DEFAULT_REPO_NAME = "decky-sync-vault"
@@ -36,6 +37,14 @@ HARDWARE_SENSITIVE_KEYWORDS = (
     "refresh-rate",
     "decky-framegen",
 )
+
+
+def valid_store_artifact(url: str, digest: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return bool(parsed.scheme == "https" and parsed.hostname and re.fullmatch(r"[0-9a-fA-F]{64}", digest))
 
 
 def slugify_device_id(value: str) -> str:

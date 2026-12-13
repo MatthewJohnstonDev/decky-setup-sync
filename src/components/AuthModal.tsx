@@ -72,18 +72,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const res = await listPrivateRepos();
     if (res.ok) {
       setPrivateRepos(res.repos);
-      if (!selectedRepoFullName && res.repos.length > 0) {
-        const match = res.repos.find((r) => r.name === "decky-sync-vault") || res.repos[0];
-        setSelectedRepoFullName(match.full_name);
-      }
+      setSelectedRepoFullName((current) =>
+        res.repos.some((r) => r.full_name === current)
+          ? current
+          : res.repos.find((r) => r.name === "decky-sync-vault")?.full_name ?? res.repos[0]?.full_name ?? ""
+      );
+    } else {
+      setError(res.error || "Could not list private repositories.");
     }
-  }, [selectedRepoFullName]);
+  }, []);
 
   useEffect(() => {
     if (status.authenticated) {
       loadRepos();
     }
-  }, [status.authenticated, loadRepos]);
+  }, [status.authenticated, status.username, loadRepos]);
 
   useEffect(() => {
     if (!oauthPolling || !deviceCode) {
@@ -143,6 +146,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setError(res.error || "Failed to connect with token.");
         return;
       }
+      setPatToken("");
       setStatus(res.plugin_status);
       onUpdated(res.plugin_status);
       setNotice(

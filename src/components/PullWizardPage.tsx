@@ -144,11 +144,16 @@ export const PullWizardPage: React.FC = () => {
     const chosen = Object.values(selections).filter(
       (s) => s.install_plugin || s.import_settings || s.uninstall_local
     );
-    setStep("apply");
+    setProgress(null);
     setError("");
-    const res = await startPull(remoteDeviceId, chosen, true);
-    if (!res.ok) {
-      setError(res.error || "Failed to start import job.");
+    setStep("apply");
+    try {
+      const res = await startPull(remoteDeviceId, chosen, true);
+      if (!res.ok) {
+        throw new Error(res.error || "Failed to start import job.");
+      }
+    } catch (err) {
+      setError(String(err));
       setStep("review");
     }
   };
@@ -217,6 +222,14 @@ export const PullWizardPage: React.FC = () => {
             {formatSettingsDiffDetails(item)}
           </div>
         </div>
+
+        {!item.can_install && item.status !== "local_only" && (
+          <div style={{ color: "#fde68a", fontSize: "12px", marginBottom: "8px" }}>
+            {item.source_type === "store"
+              ? "Install unavailable. Back up the source device again to refresh the Store link and checksum."
+              : "This backup has no plugin ZIP. Install the plugin manually."}
+          </div>
+        )}
 
         {item.hardware_warning && (
           <div
@@ -535,7 +548,7 @@ export const PullWizardPage: React.FC = () => {
               }
               const actions: string[] = [];
               if (sel.install_plugin) {
-                actions.push(`Install v${item.remote_version}`);
+                actions.push(`Install v${item.remote_version}${item.requires_root ? " (root)" : ""}`);
               }
               if (sel.import_settings) {
                 actions.push("Overwrite settings/");
@@ -587,7 +600,7 @@ export const PullWizardPage: React.FC = () => {
             Applying Import Plan
           </div>
           <ProgressBarWithInfo
-            nProgress={progress?.percent ?? 10}
+            nProgress={progress?.percent ?? 0}
             nTransitionSec={0.25}
             sOperationText={progress?.message || "Staging downloads and settings..."}
           />
@@ -605,12 +618,12 @@ export const PullWizardPage: React.FC = () => {
               <FaCheckCircle />{" "}
               {progress.restart_scheduled
                 ? "Decky Loader is restarting now. You will see a confirmation toast shortly."
-                : "Import complete!"}
+                : "Import complete. Restart Decky Loader manually."}
             </div>
           )}
           {progress?.status === "failed" && (
             <div style={{ marginTop: "14px", color: "#fca5a5", fontSize: "13px" }}>
-              Import failed cleanly before modifying Decky: {progress.error}
+              Import failed. {progress.error}
               <div style={{ marginTop: "10px" }}>
                 <DialogButton onClick={() => setStep("review")}>
                   Back to Review

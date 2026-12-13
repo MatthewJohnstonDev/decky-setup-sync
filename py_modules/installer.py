@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from .config import (
     atomic_write_json,
     build_ssl_context,
     read_json_file,
+    valid_store_artifact,
 )
 from .github_client import GitHubClient
 
@@ -150,7 +152,6 @@ def create_rollback_snapshot(
     """Save pre-pull plugins & settings folders into $DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz."""
     paths.runtime_dir.mkdir(parents=True, exist_ok=True)
     archive_path = paths.rollback_archive_path
-    tmp_archive = paths.runtime_dir / ".local-rollback.tar.gz.tmp"
 
     existed_plugins: list[str] = []
     existed_settings: list[str] = []
@@ -160,7 +161,7 @@ def create_rollback_snapshot(
             raise InstallError(f"Cannot back up unsupported file type: {member.name}")
         return member
 
-    with tarfile.open(tmp_archive, "w:gz") as tar:
+    def write_archive(tar: tarfile.TarFile) -> None:
         for folder in sorted(set(affected_plugins)):
             sanitize_folder_name(folder)
             if folder.lower() in SELF_PLUGIN_NAMES:
@@ -196,7 +197,14 @@ def create_rollback_snapshot(
         info.size = len(manifest_bytes)
         tar.addfile(info, io.BytesIO(manifest_bytes))
 
-    os.replace(tmp_archive, archive_path)
+    # Settings can contain credentials. Keep the temporary and final archive private.
+    stream = tempfile.NamedTemporaryFile(dir=paths.runtime_dir, delete=False)
+    try:
+        with stream, tarfile.open(fileobj=stream, mode="w:gz") as tar:
+            write_archive(tar)
+        os.replace(stream.name, archive_path)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
     return archive_path
 
 
@@ -348,13 +356,19 @@ def apply_pull_plan(
         for sel in selections
         if sel.get("install_plugin") or sel.get("import_settings") or sel.get("uninstall_local")
     ]
-    total_steps = max(1, len(active_items) * 2)
+    # Each action is staged and applied separately, with one shared rollback backup.
+    total_steps = 1 + 2 * sum(
+        bool(sel.get(action))
+        for sel in active_items
+        for action in ("install_plugin", "import_settings", "uninstall_local")
+    )
     step = 0
 
     # Prepare clean staging directory in $DECKY_PLUGIN_RUNTIME_DIR/staging/
     staging_root = paths.staging_dir
     if staging_root.exists():
         shutil.rmtree(staging_root)
+    staging_root.mkdir(mode=0o700, parents=True)
     staged_plugins_dir = staging_root / "plugins"
     staged_settings_dir = staging_root / "settings"
     staged_plugins_dir.mkdir(parents=True, exist_ok=True)
@@ -395,22 +409,32 @@ def apply_pull_plan(
                 expected_sha = str(remote.get("sha256") or "").strip().lower()
                 blob_sha = str(remote.get("plugin_zip_blob_sha") or "")
 
-                if source_type == "store" and download_url:
+                if source_type == "store" and valid_store_artifact(download_url, expected_sha):
                     zip_bytes = dl(download_url, 30.0)
-                    if expected_sha:
-                        actual_sha = hashlib.sha256(zip_bytes).hexdigest().lower()
-                        if actual_sha != expected_sha:
-                            raise InstallError(
-                                f"SHA-256 mismatch for {folder_name}: expected {expected_sha}, got {actual_sha}"
-                            )
+                    actual_sha = hashlib.sha256(zip_bytes).hexdigest()
+                    if actual_sha != expected_sha:
+                        raise InstallError(
+                            f"SHA-256 mismatch for {folder_name}: expected {expected_sha}, got {actual_sha}"
+                        )
                 elif blob_sha and github_client is not None:
                     zip_bytes = github_client.get_blob_bytes(token, owner, repo, blob_sha)
+                elif source_type == "store":
+                    raise InstallError(f"Store install for {folder_name} needs an HTTPS URL and SHA-256 checksum.")
                 else:
                     raise InstallError(
                         f"No download URL or repository plugin.zip available for {folder_name}."
                     )
 
-                safe_extract_zip(zip_bytes, staged_plugins_dir / folder_name, folder_name)
+                plugin_dir = staged_plugins_dir / folder_name
+                safe_extract_zip(zip_bytes, plugin_dir, folder_name)
+                manifest = read_json_file(plugin_dir / "plugin.json", None)
+                if not isinstance(manifest, dict) or not manifest.get("name"):
+                    raise InstallError(f"Missing or invalid plugin.json for {folder_name}.")
+                flags = manifest.get("flags", [])
+                if not isinstance(flags, list):
+                    raise InstallError(f"Invalid plugin flags for {folder_name}.")
+                if any(str(flag).strip().lower() == "root" for flag in flags) and not remote.get("requires_root"):
+                    raise InstallError(f"{folder_name} requests root access missing from the preview.")
                 affected_plugins.append(folder_name)
                 staged_plugin_meta[folder_name] = remote
                 step += 1
@@ -422,18 +446,23 @@ def apply_pull_plan(
                 )
                 if settings_folder.lower() in SELF_PLUGIN_NAMES:
                     raise InstallError(f"Cannot import Decky Sync settings: {settings_folder}")
-                settings_files = remote.get("settings_files") or {}
+                settings_blobs = remote.get("settings_blobs") or {}
+                if not settings_blobs or github_client is None:
+                    raise InstallError(f"No settings available for {folder_name}.")
                 dest_settings = staged_settings_dir / settings_folder
                 local_settings = paths.all_settings_dir / settings_folder
                 if not remote.get("settings_complete") and local_settings.is_dir() and not local_settings.is_symlink():
                     shutil.copytree(local_settings, dest_settings, symlinks=True, dirs_exist_ok=True)
                 dest_settings.mkdir(parents=True, exist_ok=True)
-                for rel_path, raw_bytes in settings_files.items():
+                for rel_path, sha in settings_blobs.items():
                     parts = [p for p in Path(rel_path).parts if p not in ("", ".")]
                     if not parts or any(p == ".." for p in parts):
                         raise InstallError(f"Blocked unsafe settings path: {rel_path}")
                     target_file = (dest_settings / Path(*parts)).resolve()
                     target_file.relative_to(dest_settings.resolve())
+                    raw_bytes = github_client.get_blob_bytes(token, owner, repo, sha)
+                    if hashlib.sha256(raw_bytes).hexdigest() != remote["settings_hashes"][rel_path]:
+                        raise InstallError(f"Settings checksum mismatch for {folder_name}/{rel_path}.")
                     target_file.parent.mkdir(parents=True, exist_ok=True)
                     target_file.write_bytes(raw_bytes)
                 affected_settings.append(settings_folder)
@@ -442,6 +471,8 @@ def apply_pull_plan(
                 emit("staging", step, total_steps, f"Staged settings for {folder_name}", folder_name)
 
         # Phase 2: Create offline local rollback backup before mutating $DECKY_HOME
+        if not affected_plugins and not affected_settings:
+            raise InstallError("No changes selected. The previous rollback snapshot was kept.")
         emit("backup", step, total_steps, "Creating offline rollback snapshot")
         create_rollback_snapshot(
             paths,
@@ -450,6 +481,7 @@ def apply_pull_plan(
             remote_device_id=remote_device_id,
         )
         rollback_ready = True
+        step += 1
 
         # Phase 3: Apply staged changes with rollback available
         paths.plugins_dir.mkdir(parents=True, exist_ok=True)

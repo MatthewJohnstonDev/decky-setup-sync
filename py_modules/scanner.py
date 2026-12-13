@@ -13,6 +13,7 @@ from .config import (
     DeckyPaths,
     build_ssl_context,
     read_json_file,
+    valid_store_artifact,
 )
 from .packager import compute_settings_hashes
 
@@ -68,16 +69,22 @@ def resolve_settings_directory(
     """Resolve matching $DECKY_HOME/settings/<dir> checking folder name, package name, and display name."""
     if not settings_root.is_dir():
         return None
-    candidates = [folder_name, package_name, display_name]
+    # Metadata is a possible directory name, never a path or an alias for our credentials.
+    candidates = [
+        name for name in (folder_name, package_name, display_name)
+        if name and name not in (".", "..") and not any(c in name for c in "/\\\0")
+        and not Path(name).drive and name.lower() not in SELF_PLUGIN_NAMES
+    ]
     for candidate in candidates:
-        if candidate:
-            direct = settings_root / candidate
-            if direct.is_dir():
-                return direct
+        direct = settings_root / candidate
+        if not direct.is_symlink() and direct.is_dir():
+            return direct
 
-    normalized_targets = {_normalize_key(c) for c in candidates if c}
+    normalized_targets = {_normalize_key(c) for c in candidates} - {""}
     for entry in sorted(settings_root.iterdir()):
-        if entry.is_dir() and _normalize_key(entry.name) in normalized_targets:
+        if entry.name.lower() in SELF_PLUGIN_NAMES or entry.is_symlink():
+            continue
+        if _normalize_key(entry.name) in normalized_targets and entry.is_dir():
             return entry
     return None
 
@@ -131,14 +138,18 @@ def scan_local_plugins(
     results: list[dict[str, Any]] = []
 
     for entry in sorted(paths.plugins_dir.iterdir(), key=lambda p: p.name.lower()):
-        if not entry.is_dir():
+        if entry.is_symlink() or not entry.is_dir() or entry.resolve() == paths.plugin_dir.resolve():
             continue
         folder_name = entry.name
         if folder_name.lower() in SELF_PLUGIN_NAMES or folder_name.startswith("."):
             continue
 
+        if any((entry / name).is_symlink() for name in ("plugin.json", "package.json")):
+            continue
         plugin_json = read_json_file(entry / "plugin.json", {})
         package_json = read_json_file(entry / "package.json", {})
+        if not isinstance(package_json, dict):
+            package_json = {}
         if not isinstance(plugin_json, dict) or not plugin_json:
             # Ignore non-plugin utility folders
             continue
@@ -158,6 +169,8 @@ def scan_local_plugins(
             package_name=package_name,
             display_name=display_name,
         )
+        if settings_dir and settings_dir.resolve() == paths.settings_dir.resolve():
+            settings_dir = None
         settings_hashes = compute_settings_hashes(settings_dir)
         settings_folder = settings_dir.name if settings_dir else folder_name
 
@@ -179,11 +192,11 @@ def scan_local_plugins(
             upstream_repo = str(store_entry.get("source", "")).strip()
             matched_ver = _match_store_version(store_entry, version)
             if matched_ver is not None:
-                ver_hash = str(matched_ver.get("hash", "")).strip()
-                artifact = str(matched_ver.get("artifact", "")).strip()
+                ver_hash = str(matched_ver.get("hash") or "").strip()
+                artifact = str(matched_ver.get("artifact") or "").strip()
                 if not artifact and ver_hash:
                     artifact = f"https://cdn.tzatzikiweeb.moe/file/steam-deck-homebrew/versions/{ver_hash}.zip"
-                if artifact:
+                if valid_store_artifact(artifact, ver_hash):
                     source_type = "store"
                     download_url = artifact
                     sha256_hash = ver_hash

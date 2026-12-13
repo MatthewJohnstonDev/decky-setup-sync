@@ -362,14 +362,17 @@ class MockGitHubServer:
             if sub == ["git", "trees"] and method == "POST":
                 data = json.loads((body or b"{}").decode("utf-8"))
                 tree_sha = self._next_sha("tree")
-                enriched = []
+                enriched = {entry["path"]: entry for entry in self.trees[data["base_tree"]]}
                 for item in data["tree"]:
                     entry = dict(item)
+                    if entry["sha"] is None:
+                        del enriched[entry["path"]]
+                        continue
                     if entry.get("sha") in self.blobs:
                         entry["size"] = len(self.blobs[entry["sha"]])
-                    enriched.append(entry)
-                self.trees[tree_sha] = enriched
-                return self._json_response(201, {"sha": tree_sha, "tree": enriched})
+                    enriched[entry["path"]] = entry
+                self.trees[tree_sha] = list(enriched.values())
+                return self._json_response(201, {"sha": tree_sha, "tree": self.trees[tree_sha]})
 
             if sub == ["git", "blobs"] and method == "POST":
                 data = json.loads((body or b"{}").decode("utf-8"))

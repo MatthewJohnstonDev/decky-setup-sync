@@ -68,7 +68,11 @@ class DeckySyncService:
             "error": "",
             "restart_scheduled": False,
         }
-        self._cached_snapshots: dict[str, dict[str, Any]] = {}
+        self._preview: tuple[tuple[str, str, str, str], dict[str, Any]] | None = None
+
+    @staticmethod
+    def _preview_key(cfg: dict[str, Any], device_id: str) -> tuple[str, str, str, str]:
+        return cfg["repo_owner"], cfg["repo_name"], cfg["repo_branch"], device_id
 
     def get_status(self) -> dict[str, Any]:
         return self.config.get_public_status()
@@ -149,7 +153,7 @@ class DeckySyncService:
 
     def logout(self) -> dict[str, Any]:
         self.config.clear_auth()
-        self._cached_snapshots.clear()
+        self._preview = None
         return {"ok": True, "plugin_status": self.get_status()}
 
     def _require_auth_token(self) -> str:
@@ -233,6 +237,8 @@ class DeckySyncService:
 
             scan_res = self.scan_local_plugins()
             plugins = scan_res["plugins"]
+            if not plugins:
+                return {"ok": False, "error": "No plugins found. The existing device backup was left unchanged."}
             manifest = build_device_manifest(
                 cfg,
                 hardware_product=self.config.hardware_product,
@@ -273,7 +279,7 @@ class DeckySyncService:
                 "last_pushed_at": manifest["last_pushed_at"],
                 "plugin_status": self.get_status(),
             }
-        except (PrivateRepoRequiredError, GitHubError) as exc:
+        except (GitHubError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def list_remote_devices(self) -> dict[str, Any]:
@@ -305,15 +311,15 @@ class DeckySyncService:
                 branch=cfg["repo_branch"],
                 remote_device_id=remote_device_id,
             )
-            self._cached_snapshots[remote_device_id] = snapshot
             local_scan = self.scan_local_plugins()
             diff = compute_device_diff(
                 local_device=local_scan["device"],
                 local_plugins=local_scan["plugins"],
                 remote_snapshot=snapshot,
             )
+            self._preview = (self._preview_key(cfg, remote_device_id), snapshot)
             return {"ok": True, **diff}
-        except (PrivateRepoRequiredError, GitHubError) as exc:
+        except (GitHubError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def apply_pull(
@@ -322,12 +328,18 @@ class DeckySyncService:
         remote_device_id: str,
         selections: list[dict[str, Any]],
         trigger_restart: bool = True,
+        require_preview: bool = False,
     ) -> dict[str, Any]:
         try:
             token = self._require_auth_token()
             cfg = self.config.load_config()
-            snapshot = self._cached_snapshots.get(remote_device_id)
-            if snapshot is None:
+            preview = self._preview
+            if preview and preview[0] == self._preview_key(cfg, remote_device_id):
+                self.github.assert_private_repo(token, cfg["repo_owner"], cfg["repo_name"])
+                snapshot = preview[1]
+            elif require_preview:
+                raise InstallError("The vault or preview changed. Reopen the import wizard to review it again.")
+            else:
                 snapshot = self.github.fetch_remote_device_snapshot(
                     token=token,
                     owner=cfg["repo_owner"],
@@ -335,7 +347,6 @@ class DeckySyncService:
                     branch=cfg["repo_branch"],
                     remote_device_id=remote_device_id,
                 )
-                self._cached_snapshots[remote_device_id] = snapshot
 
             self._pull_progress = {
                 "status": "running",
@@ -381,7 +392,7 @@ class DeckySyncService:
                 "receipt": result["receipt"],
             }
             return {"ok": True, **result}
-        except (InstallError, PrivateRepoRequiredError, GitHubError, Exception) as exc:
+        except Exception as exc:
             self._pull_progress = {
                 "status": "failed",
                 "phase": "error",
@@ -593,6 +604,7 @@ class Plugin:
                 remote_device_id=remote_device_id,
                 selections=selections,
                 trigger_restart=trigger_restart,
+                require_preview=True,
             )
         )
         return {"ok": True, "started": True}

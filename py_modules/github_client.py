@@ -51,7 +51,9 @@ def _default_transport(
 def compute_git_blob_sha1(data: bytes) -> str:
     """Compute the exact Git object SHA-1 for blob deduplication."""
     header = f"blob {len(data)}\0".encode("utf-8")
-    return hashlib.sha1(header + data).hexdigest()
+    digest = hashlib.sha1(header)
+    digest.update(data)
+    return digest.hexdigest()
 
 
 class GitHubClient:
@@ -344,8 +346,9 @@ class GitHubClient:
             token=token,
             expected=(200,),
         )
-        tree = data.get("tree") if isinstance(data, dict) else []
-        return tree if isinstance(tree, list) else []
+        if not isinstance(data, dict) or not isinstance(data.get("tree"), list) or data.get("truncated"):
+            raise GitHubError("GitHub returned an incomplete vault file list. Sync stopped to protect other backups.")
+        return data["tree"]
 
     def get_blob_bytes(self, token: str, owner: str, repo: str, blob_sha: str) -> bytes:
         data = self._api(
@@ -378,7 +381,7 @@ class GitHubClient:
         repo: str,
         branch: str,
         vault_file: bytes | None = None,
-    ) -> tuple[str | None, list[dict[str, Any]]]:
+    ) -> tuple[str, str, list[dict[str, Any]]]:
         head_commit_sha, root_tree_sha = self.get_branch_head(token, owner, repo, branch)
         if head_commit_sha is None or root_tree_sha is None:
             seed_bytes = vault_file or (
@@ -397,12 +400,9 @@ class GitHubClient:
             )
             head_commit_sha, root_tree_sha = self.get_branch_head(token, owner, repo, branch)
 
-        existing_tree = (
-            self.get_recursive_tree(token, owner, repo, root_tree_sha)
-            if root_tree_sha
-            else []
-        )
-        return head_commit_sha, existing_tree
+        if not head_commit_sha or not root_tree_sha:
+            raise GitHubError("Could not determine the vault's current revision.")
+        return head_commit_sha, root_tree_sha, self.get_recursive_tree(token, owner, repo, root_tree_sha)
 
     def _commit_tree_updates(
         self,
@@ -411,25 +411,27 @@ class GitHubClient:
         owner: str,
         repo: str,
         branch: str,
-        head_commit_sha: str | None,
-        existing_blobs: dict[str, dict[str, str]],
-        preserved_entries: list[dict[str, str]],
+        head_commit_sha: str,
+        base_tree: str,
+        existing_blobs: dict[str, str],
         desired_files: dict[str, bytes],
         commit_message: str,
     ) -> dict[str, Any]:
-        new_tree_entries = list(preserved_entries)
+        new_tree_entries = [
+            {"path": path, "mode": "100644", "type": "blob", "sha": None}
+            for path in sorted(existing_blobs.keys() - desired_files.keys())
+        ]
         uploaded_blobs = 0
         reused_blobs = 0
 
         for rel_path, content in sorted(desired_files.items()):
             local_git_sha = compute_git_blob_sha1(content)
             prev = existing_blobs.get(rel_path)
-            if prev and prev["sha"] == local_git_sha:
-                blob_sha = prev["sha"]
+            if prev == local_git_sha:
                 reused_blobs += 1
-            else:
-                blob_sha = self.create_blob(token, owner, repo, content)
-                uploaded_blobs += 1
+                continue
+            blob_sha = self.create_blob(token, owner, repo, content)
+            uploaded_blobs += 1
             new_tree_entries.append(
                 {
                     "path": rel_path,
@@ -439,27 +441,28 @@ class GitHubClient:
                 }
             )
 
+        if not new_tree_entries:
+            return {
+                "commit_sha": head_commit_sha,
+                "tree_sha": base_tree,
+                "uploaded_blobs": 0,
+                "reused_blobs": reused_blobs,
+            }
+
         created_tree = self._api(
             "POST",
             f"/repos/{owner}/{repo}/git/trees",
             token=token,
-            json_body={"tree": new_tree_entries},
+            json_body={"base_tree": base_tree, "tree": new_tree_entries},
             expected=(201,),
         )
         new_tree_sha = str(created_tree["sha"])
-
-        commit_body: dict[str, Any] = {
-            "message": commit_message,
-            "tree": new_tree_sha,
-        }
-        if head_commit_sha:
-            commit_body["parents"] = [head_commit_sha]
 
         created_commit = self._api(
             "POST",
             f"/repos/{owner}/{repo}/git/commits",
             token=token,
-            json_body=commit_body,
+            json_body={"message": commit_message, "tree": new_tree_sha, "parents": [head_commit_sha]},
             expected=(201,),
         )
         new_commit_sha = str(created_commit["sha"])
@@ -493,45 +496,23 @@ class GitHubClient:
     ) -> dict[str, Any]:
         """Atomically replace devices/<device_id>/ in a single Git commit."""
         self.assert_private_repo(token, owner, repo)
-        head_commit_sha, existing_tree = self._ensure_initialized_head(
+        head_commit_sha, base_tree, existing_tree = self._ensure_initialized_head(
             token, owner, repo, branch, vault_file
         )
 
         device_prefix = f"devices/{device_id}/"
-        existing_blobs: dict[str, dict[str, str]] = {}
-        preserved_entries: list[dict[str, str]] = []
-
-        for item in existing_tree:
-            if item.get("type") != "blob":
-                continue
-            path = str(item.get("path", ""))
-            existing_blobs[path] = {
-                "sha": str(item.get("sha", "")),
-                "mode": str(item.get("mode") or "100644"),
-            }
-            if path.startswith(device_prefix) or path == "vault.json":
-                continue
-            preserved_entries.append(
-                {
-                    "path": path,
-                    "mode": str(item.get("mode") or "100644"),
-                    "type": "blob",
-                    "sha": str(item.get("sha", "")),
-                }
+        if any(not path.startswith(device_prefix) for path in snapshot_files):
+            raise GitHubError("Snapshot contains files outside this device's folder.")
+        # Only this device's files may be pruned. GitHub inherits everything else from base_tree.
+        existing_blobs = {
+            item["path"]: item["sha"] for item in existing_tree
+            if item.get("type") == "blob" and (
+                item["path"].startswith(device_prefix) or (vault_file is not None and item["path"] == "vault.json")
             )
-
+        }
         desired_files = dict(snapshot_files)
         if vault_file is not None:
             desired_files["vault.json"] = vault_file
-        elif "vault.json" in existing_blobs:
-            preserved_entries.append(
-                {
-                    "path": "vault.json",
-                    "mode": existing_blobs["vault.json"]["mode"],
-                    "type": "blob",
-                    "sha": existing_blobs["vault.json"]["sha"],
-                }
-            )
 
         res = self._commit_tree_updates(
             token=token,
@@ -540,7 +521,7 @@ class GitHubClient:
             branch=branch,
             head_commit_sha=head_commit_sha,
             existing_blobs=existing_blobs,
-            preserved_entries=preserved_entries,
+            base_tree=base_tree,
             desired_files=desired_files,
             commit_message=commit_message or f"Sync snapshot from {device_id}",
         )
@@ -579,31 +560,31 @@ class GitHubClient:
                     "meta": {},
                     "plugin_zip_blob_sha": "",
                     "plugin_zip_size": 0,
-                    "settings_files": {},
-                    "settings_hashes": {},
+                    "settings_blobs": {},
                 },
             )
             if inner_path == "meta.json":
                 raw = self.get_blob_bytes(token, owner, repo, str(item["sha"]))
-                p_entry["meta"] = json.loads(raw.decode("utf-8"))
+                p_entry["meta"] = self._read_manifest(raw, path)
             elif inner_path == "plugin.zip":
                 p_entry["plugin_zip_blob_sha"] = str(item["sha"])
                 p_entry["plugin_zip_size"] = int(item.get("size") or 0)
             elif inner_path.startswith("settings/"):
                 settings_rel = inner_path[len("settings/"):]
-                raw = self.get_blob_bytes(token, owner, repo, str(item["sha"]))
-                p_entry["settings_files"][settings_rel] = raw
-                p_entry["settings_hashes"][settings_rel] = hashlib.sha256(raw).hexdigest()
+                p_entry["settings_blobs"][settings_rel] = str(item["sha"])
 
         plugins_list: list[dict[str, Any]] = []
         for folder_name in sorted(plugins_map.keys(), key=str.lower):
             entry = plugins_map[folder_name]
             meta = entry.get("meta") or {}
-            merged_hashes = dict(entry["settings_hashes"])
-            if not merged_hashes and isinstance(meta.get("settings_hashes"), dict):
-                merged_hashes = {
-                    str(k): str(v) for k, v in meta["settings_hashes"].items()
-                }
+            # Preview using the manifest. Keep immutable blob IDs, not the settings contents.
+            declared = meta.get("settings_hashes")
+            hashes = {}
+            for rel, sha in entry["settings_blobs"].items():
+                digest = declared.get(rel) if isinstance(declared, dict) else None
+                if not digest:  # Legacy vaults may not include hashes.
+                    digest = hashlib.sha256(self.get_blob_bytes(token, owner, repo, sha)).hexdigest()
+                hashes[rel] = digest
             plugins_list.append(
                 {
                     "folder_name": folder_name,
@@ -619,18 +600,28 @@ class GitHubClient:
                     "requires_root": bool(meta.get("requires_root", False)),
                     "hardware_sensitive": bool(meta.get("hardware_sensitive", False)),
                     "settings_folder": str(meta.get("settings_folder") or folder_name),
-                    "has_settings": bool(entry["settings_files"]) or bool(meta.get("has_settings", False)),
-                    "settings_hashes": merged_hashes,
+                    "has_settings": bool(hashes),
+                    "settings_hashes": hashes,
                     "settings_complete": (
                         meta.get("settings_complete") is True
-                        and entry["settings_hashes"] == meta.get("settings_hashes")
+                        and hashes == declared
                     ),
-                    "settings_files": entry["settings_files"],
+                    "settings_blobs": entry["settings_blobs"],
                     "plugin_zip_blob_sha": entry["plugin_zip_blob_sha"],
                     "plugin_zip_size": entry["plugin_zip_size"],
                 }
             )
         return plugins_list
+
+    @staticmethod
+    def _read_manifest(raw: bytes, path: str) -> dict[str, Any]:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GitHubError(f"Invalid snapshot metadata in {path}.") from exc
+        if not isinstance(data, dict):
+            raise GitHubError(f"Invalid snapshot metadata in {path}.")
+        return data
 
     def list_remote_devices(
         self,
@@ -658,7 +649,7 @@ class GitHubClient:
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(manifest, dict):
-                    manifest.setdefault("device_id", parts[1])
+                    manifest["device_id"] = parts[1]
                     devices.append(manifest)
         devices.sort(key=lambda d: str(d.get("last_pushed_at", "")), reverse=True)
         return devices
@@ -679,13 +670,14 @@ class GitHubClient:
 
         tree = self.get_recursive_tree(token, owner, repo, root_tree_sha)
         prefix = f"devices/{remote_device_id}/"
-        device_manifest: dict[str, Any] = {"device_id": remote_device_id}
-
         for item in tree:
             if item.get("type") == "blob" and item.get("path") == f"{prefix}device.json":
                 raw = self.get_blob_bytes(token, owner, repo, str(item["sha"]))
-                device_manifest = json.loads(raw.decode("utf-8"))
+                device_manifest = self._read_manifest(raw, item["path"])
+                device_manifest["device_id"] = remote_device_id
                 break
+        else:
+            raise GitHubError("This device backup was not found. Refresh the device list and try again.")
 
         plugins_list = self._parse_plugins_tree(
             token=token,

@@ -2,6 +2,16 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.3.1
+
+- Safeguard existing backups when a device scan is empty or GitHub returns an incomplete file list.
+- Skip symbolic links and keep Decky Sync credentials out of plugin backups.
+- Speed up import previews by using saved settings hashes. Download and verify selected settings before changing local files.
+- Recheck vault privacy before import and block plugins that request root access without disclosing it in the preview.
+- Improve progress reporting and preserve the previous rollback archive when an import has no changes.
+
+Store downloads now require HTTPS and a SHA-256 checksum. If an older backup lacks these, back up the source device again.
+
 ## v1.3.0
 
 ### Changed

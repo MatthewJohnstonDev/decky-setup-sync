@@ -123,27 +123,28 @@ export const QuickAccessPanel: React.FC = () => {
       setStatus(nextStatus);
       if (nextStatus.authenticated && nextStatus.repo_configured) {
         const remoteRes = await listRemoteDevices();
-        if (remoteRes.ok) {
-          const others = remoteRes.devices.filter(
-            (d) => d.device_id !== nextStatus.device_id
-          );
-          setRemoteDevices(others);
-          if (others.length > 0 && !others.some((d) => d.device_id === selectedRemoteId)) {
-            setSelectedRemoteId(others[0].device_id);
-          } else if (others.length === 0) {
-            setSelectedRemoteId("");
-          }
+        if (!remoteRes.ok) {
+          throw new Error(remoteRes.error || "Could not load devices from the vault.");
         }
+        const others = remoteRes.devices.filter(
+          (d) => d.device_id !== nextStatus.device_id
+        );
+        setRemoteDevices(others);
+        setSelectedRemoteId((current) =>
+          others.some((d) => d.device_id === current) ? current : others[0]?.device_id ?? ""
+        );
       } else {
         setRemoteDevices([]);
         setSelectedRemoteId("");
       }
     } catch (err) {
+      setRemoteDevices([]);
+      setSelectedRemoteId("");
       setError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [selectedRemoteId]);
+  }, []);
 
   useEffect(() => {
     refreshAll();
@@ -196,14 +197,19 @@ export const QuickAccessPanel: React.FC = () => {
 
   const handleOpenDeviceBackupOptions = async () => {
     if (!status) return;
-    const scanRes = await scanLocalPlugins();
-    showModal(
-      <PushOptionsModal
-        plugins={scanRes.plugins}
-        initialExcluded={status.excluded_plugins}
-        onPushSelected={(excluded) => executeDeviceBackup(excluded)}
-      />
-    );
+    setError("");
+    try {
+      const scanRes = await scanLocalPlugins();
+      showModal(
+        <PushOptionsModal
+          plugins={scanRes.plugins}
+          initialExcluded={status.excluded_plugins}
+          onPushSelected={(excluded) => executeDeviceBackup(excluded)}
+        />
+      );
+    } catch (err) {
+      setError(String(err));
+    }
   };
 
   const handleUndoImport = () => {
@@ -218,7 +224,9 @@ export const QuickAccessPanel: React.FC = () => {
           if (!res.ok) {
             setError(res.error || "Rollback failed.");
           } else {
-            setFeedback("Offline rollback applied; restarting Decky Loader...");
+            setFeedback(res.restart_scheduled
+              ? "Offline rollback applied. Restarting Decky Loader..."
+              : "Offline rollback applied. Restart Decky Loader manually.");
           }
         }}
       />
@@ -358,7 +366,7 @@ export const QuickAccessPanel: React.FC = () => {
               <>
                 <PanelSectionRow>
                   <div style={{ fontSize: "12px", color: "#9ca3af" }}>
-                    No other device folders found in this vault yet.
+                    {loading ? "Checking for backups..." : error ? "Device list unavailable." : "No other device folders found in this vault yet."}
                   </div>
                 </PanelSectionRow>
                 <PanelSectionRow>
@@ -444,7 +452,10 @@ export const QuickAccessPanel: React.FC = () => {
                 <RenameDeviceModal
                   initialDisplayName={status.display_name}
                   initialDeviceId={status.device_id}
-                  onSaved={(next) => setStatus(next)}
+                  onSaved={(next) => {
+                    setStatus(next);
+                    refreshAll();
+                  }}
                 />
               )
             }
