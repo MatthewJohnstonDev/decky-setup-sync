@@ -79,8 +79,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-tags: true
 
       - name: Download plugin ZIP artifact
         uses: actions/download-artifact@v4
@@ -93,6 +91,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
+          fi
           TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG" | sed '/./,$!d')"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-sync.zip --clobber
