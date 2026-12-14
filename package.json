@@ -16,7 +16,7 @@
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
-    "@decky/api": "^1.1.2",
+    "@decky/api": "^1.2.0",
     "qrcode.react": "^4.2.0",
     "tslib": "^2.8.0"
   },
