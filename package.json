@@ -6,6 +6,7 @@
     "type": "git",
     "url": "https://github.com/MatthewJohnstonDev/decky-setup-sync"
   },
+  "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
