@@ -1,5 +1,9 @@
 # Decky Sync
 
+[![Latest Release](https://img.shields.io/github/v/release/MatthewJohnstonDev/decky-setup-sync)](https://github.com/MatthewJohnstonDev/decky-setup-sync/releases/latest)
+[![CI and Release](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A **Decky Loader (v3+)** plugin for SteamOS devices that snapshots your installed plugins and configurations into per-device folders inside a **private GitHub repository**, and lets you selectively pull setups across devices through an interactive, controller-friendly **Diff & Import Wizard**.
 
 ## Features
@@ -85,3 +89,5 @@ npm run package
 ```
 
 Deploy `build/decky-sync.zip` on your Steam Deck via **Decky Settings → Developer → Install Plugin from ZIP File**.
+
+Contributions, bug reports, and feature requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

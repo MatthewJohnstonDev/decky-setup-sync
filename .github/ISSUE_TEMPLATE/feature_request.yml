@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an improvement or new feature for Decky Sync
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+      description: Describe what you're trying to do or what feels missing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like this to work in Gaming Mode / with a controller?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional screenshots, mockups, or examples from other tools.
