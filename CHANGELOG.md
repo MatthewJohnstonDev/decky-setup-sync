@@ -2,6 +2,14 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.3.3
+
+- Tested in desktop mode with Decky Loader v4.0.0 and the latest (React 19) Steam client. Decky Loader v3 compatibility is kept.
+- Mask the GitHub token field, which current Steam clients displayed in plain text.
+- Keep loading spinners at a fixed size instead of filling the panel.
+- Open the import wizard before closing the Quick Access menu, as Decky recommends for desktop Big Picture.
+- Update `@decky/ui` to v5. `@decky/api` stays on 1.1.x because 1.2 targets a Decky v4-only API this plugin does not use.
+
 ## v1.3.1
 
 - Safeguard existing backups when a device scan is empty or GitHub returns an incomplete file list.

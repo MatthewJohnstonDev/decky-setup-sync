@@ -5,7 +5,6 @@ import {
   Dropdown,
   Focusable,
   ModalRoot,
-  Spinner,
   TextField,
 } from "@decky/ui";
 import { QRCodeSVG } from "qrcode.react";
@@ -25,6 +24,7 @@ import {
   startDeviceAuth,
 } from "../api";
 import type { GitHubPrivateRepo, PluginStatus } from "../types";
+import { InlineSpinner } from "./InlineSpinner";
 
 interface AuthModalProps {
   closeModal?: () => void;
@@ -33,6 +33,10 @@ interface AuthModalProps {
 }
 
 type AuthTab = "pat" | "oauth";
+
+// Current Steam clients ignore bIsPassword and only honor the native input type,
+// which @decky/ui does not declare on TextFieldProps.
+const PASSWORD_INPUT_PROPS = { type: "password" };
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   closeModal,
@@ -365,6 +369,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <TextField
                   label="GitHub Access Token"
                   bIsPassword
+                  {...PASSWORD_INPUT_PROPS}
                   value={patToken}
                   placeholder="ghp_... or github_pat_..."
                   onChange={(e) => setPatToken(e.target.value)}
@@ -471,7 +476,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         {userCode}
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#9ca3af" }}>
-                        <Spinner /> Waiting for approval...
+                        <InlineSpinner /> Waiting for approval...
                       </div>
                     </div>
                   </div>

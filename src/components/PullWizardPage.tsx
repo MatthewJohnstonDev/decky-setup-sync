@@ -6,7 +6,6 @@ import {
   NavEntryPositionPreferences,
   Navigation,
   ProgressBarWithInfo,
-  Spinner,
 } from "@decky/ui";
 import {
   FaArrowLeft,
@@ -27,6 +26,7 @@ import {
   groupDiffItems,
   summarizePullPlan,
 } from "../utils/syncHelpers";
+import { InlineSpinner } from "./InlineSpinner";
 
 type WizardStep = "select" | "review" | "apply";
 
@@ -378,7 +378,7 @@ export const PullWizardPage: React.FC = () => {
             justifyContent: "center",
           }}
         >
-          <Spinner /> Fetching device backup &amp; computing diff...
+          <InlineSpinner /> Fetching device backup &amp; computing diff...
         </div>
       )}
 

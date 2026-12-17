@@ -8,7 +8,6 @@ import {
   Navigation,
   PanelSection,
   PanelSectionRow,
-  Spinner,
   TextField,
   ToggleField,
   showModal,
@@ -41,6 +40,7 @@ import type {
 } from "../types";
 import { formatRelativeTime } from "../utils/syncHelpers";
 import { AuthModal } from "./AuthModal";
+import { InlineSpinner } from "./InlineSpinner";
 import { PushOptionsModal } from "./PushOptionsModal";
 
 interface RenameDeviceModalProps {
@@ -165,8 +165,9 @@ export const QuickAccessPanel: React.FC = () => {
 
   const openWizardFor = (sourceId: string) => {
     pullWizardState.selectedRemoteDeviceId = sourceId;
-    Navigation.CloseSideMenus();
+    // Navigate first: closing the menu first can hide the overlay in desktop Big Picture.
     Navigation.Navigate(PULL_WIZARD_ROUTE);
+    Navigation.CloseSideMenus();
   };
 
   const executeDeviceBackup = async (excludedPlugins?: string[]) => {
@@ -238,7 +239,7 @@ export const QuickAccessPanel: React.FC = () => {
       <PanelSection title="Decky Sync">
         <PanelSectionRow>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 0" }}>
-            <Spinner /> Loading Decky Sync...
+            <InlineSpinner /> Loading Decky Sync...
           </div>
         </PanelSectionRow>
       </PanelSection>
