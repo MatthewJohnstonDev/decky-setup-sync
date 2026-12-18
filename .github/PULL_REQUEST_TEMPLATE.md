@@ -8,8 +8,5 @@
 
 ## Testing
 
-- [ ] `npm run typecheck`
-- [ ] `npm run test:frontend`
-- [ ] `python3 -m unittest discover -s tests -v`
-- [ ] `npm run build`
-- [ ] Tested on SteamOS / Gaming Mode (if applicable)
+- [ ] `npm run check` passes (typecheck, build, package, ZIP verification, tests)
+- [ ] Deployed with `npm run deploy` and tested in Gaming Mode (if applicable)
