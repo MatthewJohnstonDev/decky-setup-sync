@@ -76,19 +76,16 @@ decky-sync-vault/
 ## Development, Testing & Packaging
 
 ```bash
-# Install frontend dependencies
-npm install --legacy-peer-deps
+# Install dependencies
+npm ci
 
-# Typecheck & run frontend unit tests
-npm run typecheck
-npm run test:frontend
+# Typecheck, check Python, build, package, verify the ZIP and run all tests.
+# CI runs the same command; a change is not done until it passes.
+npm run check
 
-# Run Python backend & desktop mock harness tests (two simulated Steam Decks + mock GitHub server)
-python -m unittest discover -s tests -v
-
-# Build Rollup bundle & package deployable ZIP (build/decky-sync.zip)
-npm run build
-npm run package
+# Install a test build on this Deck and restart Decky (asks for sudo).
+# Undo with: npx decky-kit rollback
+npm run deploy
 ```
 
 Deploy `build/decky-sync.zip` on your Steam Deck via **Decky Settings → Developer → Install Plugin from ZIP File**.

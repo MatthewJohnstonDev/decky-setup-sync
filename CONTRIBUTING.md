@@ -19,23 +19,16 @@ Thanks for your interest in contributing! Bug reports, feature ideas, and pull r
 ### Setup & Validation
 
 ```bash
-# Install frontend dependencies
-npm ci --legacy-peer-deps
+# Install dependencies
+npm ci
 
-# Typecheck TypeScript
-npm run typecheck
+# Typecheck, check Python, build, package, verify the ZIP and run all tests.
+# CI runs the same command; a change is not done until it passes.
+npm run check
 
-# Run frontend unit tests
-npm run test:frontend
-
-# Run Python backend unit tests
-python3 -m unittest discover -s tests -v
-
-# Build the plugin bundle
-npm run build
-
-# Package a release ZIP (build/decky-sync.zip)
-npm run package
+# Install a test build on this Deck and restart Decky (asks for sudo).
+# Undo with: npx decky-kit rollback
+npm run deploy
 ```
 
 ## Pull Requests
