@@ -14,7 +14,6 @@ Thanks for your interest in contributing! Bug reports, feature ideas, and pull r
 
 - Node.js 24+ (or 20+)
 - Python 3.12+ (uses Python standard library only)
-- `zip` CLI (for packaging)
 
 ### Setup & Validation
 
