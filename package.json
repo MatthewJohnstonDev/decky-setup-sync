@@ -14,7 +14,7 @@
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:frontend && npm run test:python",
-    "test:frontend": "node --test tests/frontend.test.mjs",
+    "test:frontend": "node --test \"tests/*.test.mjs\"",
     "test:python": "python3 -m unittest discover -s tests",
     "package": "decky-kit package",
     "check": "decky-kit check",
