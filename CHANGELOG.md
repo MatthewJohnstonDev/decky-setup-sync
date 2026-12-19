@@ -2,6 +2,15 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.4.0
+
+- **Import and Undo now need Decky Loader v3.1.10 or later.** Earlier releases give the Deck user ownership of the plugins folder, so Decky Sync cannot protect its import files there. Backup still works on older releases.
+- Keep import staging and the Undo archive in a root-only folder. **Undo for an import made with an earlier version is no longer available.** The old archive in the plugin runtime folder is left in place but never restored, because other processes could have changed it. The next import creates a new protected Undo snapshot.
+- Undo restores the current files if a step fails, including saving the receipt. If recovery also fails, Undo keeps the recovery files and shows their location.
+- Undo snapshots now keep symbolic links and save hard links as regular files, so plugins with a bundled virtual environment can be updated or removed through import. Import and Undo reject a symbolic link in place of a plugin's top-level `plugin.json`.
+- Plugin ZIPs that store the same file twice now import with the last copy.
+- New installations add a random suffix to the default device ID so devices with the same name can back up separately. Existing IDs stay unchanged. The import picker shows folder IDs when device names match.
+
 ## v1.3.3
 
 - Tested in desktop mode with Decky Loader v4.0.0 and the latest (React 19) Steam client. Decky Loader v3 compatibility is kept.

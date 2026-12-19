@@ -81,8 +81,11 @@ It runs with **`"flags": ["root"]`**.
 **Security rules.** Read the README's *Security Model* before touching auth, the vault, scanning or installing.
 
 - The backend runs as root. Every file write must stay in the expected Decky folders. Validate paths and names coming
-  from the vault (no `..`, absolute paths or symlinks), and keep the ownership rules (root for `root`-flagged plugins,
-  the deck user otherwise).
+  from the vault (no `..`, absolute paths or symlinks). Keep each plugin directory and its top-level `plugin.json`
+  root-owned with mode `0755`. Other contents belong to root for `root`-flagged plugins and to the Deck user otherwise.
+- Keep staging and Undo in `$DECKY_HOME/plugins/.decky-sync/` (root-only, `0700`). Never restore archives from the
+  user-writable runtime folder. Only local Undo snapshots of plugins and settings may contain nested symlinks.
+  Never follow them, and read live folders through `O_NOFOLLOW` descriptors.
 - Push or link only to **private** repositories (`github_client.py` checks `repo["private"]`).
 - Credentials live only in `$DECKY_PLUGIN_SETTINGS_DIR/decky-sync-auth.json` with mode `0600`. They never appear in
   snapshots, logs or frontend responses, and the token field stays masked in the UI.
@@ -92,7 +95,8 @@ It runs with **`"flags": ["root"]`**.
 
 Other notes:
 
-- **Compatibility:** Decky Loader v3+. `@decky/api` stays at 1.1.x on purpose (recorded in `package.json` →
+- **Compatibility:** Decky Loader v3.1.10+. Import and Undo need the root-owned `plugins/` folder that release
+  introduced, and refuse to run without it. `@decky/api` stays at 1.1.x on purpose (recorded in `package.json` →
   `decky.policy`).
 - **Layout:**
   - `src/components/`: `QuickAccessPanel`, `PullWizardPage`, `AuthModal`, `PushOptionsModal`.

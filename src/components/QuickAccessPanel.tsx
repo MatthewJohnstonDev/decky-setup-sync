@@ -38,7 +38,7 @@ import type {
   PluginStatus,
   PushWarning,
 } from "../types";
-import { formatRelativeTime } from "../utils/syncHelpers";
+import { formatRelativeTime, remoteDeviceLabel } from "../utils/syncHelpers";
 import { AuthModal } from "./AuthModal";
 import { InlineSpinner } from "./InlineSpinner";
 import { PushOptionsModal } from "./PushOptionsModal";
@@ -309,7 +309,7 @@ export const QuickAccessPanel: React.FC = () => {
       {error && (
         <PanelSection>
           <PanelSectionRow>
-            <div style={{ color: "#fca5a5", fontSize: "12px" }}>{error}</div>
+            <div style={{ color: "#fca5a5", fontSize: "12px", overflowWrap: "anywhere" }}>{error}</div>
           </PanelSectionRow>
         </PanelSection>
       )}
@@ -384,9 +384,7 @@ export const QuickAccessPanel: React.FC = () => {
                   <Dropdown
                     rgOptions={remoteDevices.map((d) => ({
                       data: d.device_id,
-                      label: `${d.display_name} (${d.plugin_count} plugins · ${formatRelativeTime(
-                        d.last_pushed_at
-                      )})`,
+                      label: remoteDeviceLabel(d, remoteDevices),
                     }))}
                     selectedOption={selectedRemoteId}
                     onChange={(opt) => {

@@ -4,7 +4,7 @@
 [![CI and Release](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A **Decky Loader (v3+)** plugin for SteamOS devices that snapshots your installed plugins and configurations into per-device folders inside a **private GitHub repository**, and lets you selectively pull setups across devices through an interactive, controller-friendly **Diff & Import Wizard**.
+A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your installed plugins and configurations into per-device folders inside a **private GitHub repository**, and lets you selectively pull setups across devices through an interactive, controller-friendly **Diff & Import Wizard**.
 
 > [!NOTE]
 > **Early development:** This plugin started out as a personal project for my own setup, so expect some rough edges and a bit of jank in places. It has not yet been tested across a wide variety of SteamOS devices, screen resolutions, or Linux gaming distros (such as Bazzite). If you hit layout quirks or bugs on your setup, feel free to open an [issue](https://github.com/MatthewJohnstonDev/decky-setup-sync/issues).
@@ -19,7 +19,7 @@ A **Decky Loader (v3+)** plugin for SteamOS devices that snapshots your installe
 - **GitHub Sign-in**: Use OAuth Device Flow with a Device Flow-enabled GitHub OAuth App, or paste or import a personal access token directly on the Deck.
 - **Full-Screen Controller-Friendly Pull Wizard**: Compares a remote device snapshot against your local device into 5 clear groups (*Missing Locally*, *Version Mismatch*, *Settings Differ*, *Local Only*, and *Identical*), with independent toggles for installing/matching versions and importing settings.
 - **Hardware Mismatch Protection**: Known hardware/TDP plugins (PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
-- **Pre-Pull Rollback Snapshot**: Automatically creates `$DECKY_PLUGIN_RUNTIME_DIR/local-rollback.tar.gz` before modifying `$DECKY_HOME`, automatically restoring the original files if applying a pull fails and allowing offline one-click undo.
+- **Pre-Pull Rollback Snapshot**: Before applying an import, Decky Sync saves the affected files in `$DECKY_HOME/plugins/.decky-sync/local-rollback.tar.gz`. It restores them if the import fails and offers one-click offline Undo after success.
 
 ## Security Model & Why `"flags": ["root"]` Is Required
 
@@ -30,7 +30,9 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 
 **`flags: ["root"]` Justification (for Store Review):**
 - Reading and restoring settings/plugin directories owned by both `root` and the Deck user inside `$DECKY_HOME/plugins/` and `$DECKY_HOME/settings/`.
-- Setting proper POSIX ownership (`root:root` for plugins declaring `"root"` in their `plugin.json`, and the Deck user's UID/GID for standard plugins) when extracting pulled plugins.
+- Keeping each plugin directory and its top-level `plugin.json` owned by `root:root` with mode `0755` on import and restore. Other files belong to root for plugins declaring `"root"` and to the Deck user otherwise.
+- Protecting staged files and the Undo archive in a root-only directory (`0700`). Older archives in the user-writable runtime directory are left untouched and cannot be used for Undo. A successful import creates a new protected snapshot.
+- Import and Undo need Decky Loader v3.1.10 or later. Earlier releases give the Deck user ownership of `$DECKY_HOME/plugins/` at every start, so Decky Sync cannot protect its staging there and stops with "Unsafe Decky plugins directory permissions." Backup still works. Update Decky Loader to fix it.
 - Restarting `plugin_loader.service` cleanly after applying pulled plugins and settings.
 
 ## Setup
@@ -43,13 +45,15 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 
 Decky Sync is a per-device **backup and import/export tool** backed by a private GitHub repository:
 
-- **Per-Device Folders (`devices/<device-id>/`)**: Each device backs up its installed plugins and settings into its own isolated folder—no shared master folder or sync conflicts.
+- **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Rename Device Identity** to change the **Device Folder ID** on one before backing up again.
 - **Backup This Device**: Upload your current plugins and settings (with optional plugin exclusions) into `devices/<this-device>/`.
 - **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
 
 The wizard uses saved file hashes for the preview and downloads selected settings when you apply the import. Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops the import before any local files change.
 
-Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Backups skip symbolic links.
+Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Vault backups skip symbolic links. Offline Undo preserves nested links in local plugin and settings folders, including absolute and dangling links, and saves hard links as regular files. Import and Undo reject a symbolic link in place of a plugin's top-level `plugin.json`. An import stops if it would write through a link while merging settings.
+
+If Undo fails, Decky Sync tries to put the current files back. If that recovery also fails, the error shows the root-only folder holding the recovery files. Keep that folder until you have recovered your changes. The offline snapshot only contains files from before the import.
 
 Only use a vault whose writers you trust. Anyone who can read it can see backed-up settings, and imported plugins can run with root access. Store downloads require an HTTPS link and a SHA-256 checksum. If an older backup lacks these, make a fresh backup on the source device.
 
@@ -59,7 +63,7 @@ Only use a vault whose writers you trust. Anyone who can read it can see backed-
 decky-sync-vault/
 ├── vault.json
 └── devices/
-    ├── steam-deck-oled/
+    ├── steam-deck-oled-3b706cf1e8/
     │   ├── device.json
     │   └── plugins/
     │       ├── SDH-CssLoader/

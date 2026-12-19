@@ -8,6 +8,7 @@ import {
   getStatusColor,
   getStatusLabel,
   groupDiffItems,
+  remoteDeviceLabel,
   summarizePullPlan,
 } from "../src/utils/syncHelpers.ts";
 
@@ -134,4 +135,12 @@ test("labels, colors, and settings diff formatting", () => {
   assert.equal(getStatusColor("identical"), "#4ade80");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[0]), "+1 new · ~1 changed");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
+});
+
+test("device picker distinguishes identical names using the vault folder ID", () => {
+  const first = { device_id: "steam-deck-lcd-123", display_name: "Steam Deck LCD", plugin_count: 2, last_pushed_at: "" };
+  const second = { ...first, device_id: "steam-deck-lcd-456" };
+  assert.match(remoteDeviceLabel(first, [first]), /^Steam Deck LCD /);
+  assert.match(remoteDeviceLabel(first, [first, second]), /^steam-deck-lcd-123 /);
+  assert.match(remoteDeviceLabel(second, [first, second]), /^steam-deck-lcd-456 /);
 });

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
+import shutil
 import sys
+import tarfile
 import tempfile
+import threading
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -15,9 +20,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from main import DeckySyncService
+from py_modules import config as config_module
+from py_modules import installer
 from py_modules.config import MAX_BLOB_BYTES
 from py_modules.github_client import compute_git_blob_sha1
-from py_modules.installer import InstallError, apply_pull_plan, safe_extract_zip
+from py_modules.installer import (
+    InstallError,
+    apply_pull_plan,
+    create_rollback_snapshot,
+    restore_rollback_snapshot,
+    safe_extract_zip,
+)
 from py_modules.packager import build_device_snapshot_files
 from tests.mock_harness import (
     MockGitHubServer,
@@ -72,6 +85,568 @@ class DeckySyncTestSuite(unittest.TestCase):
         )
         svc.update_device_config(device_id=name, display_name=f"Device {name}")
         return svc
+
+    @patch("py_modules.config.socket.gethostname", return_value="steamdeck")
+    def test_same_model_default_devices_keep_separate_backups(self, _hostname) -> None:
+        devices = {}
+        for name, populate, count in (("a", populate_mock_deck_a, 3), ("b", populate_mock_deck_b, 2)):
+            paths = create_mock_deck_paths(self.tmp_path / name)
+            service = DeckySyncService(paths=paths, github_client=self.gh_server.client(),
+                                       store_opener=self.store_opener, hardware_product="Jupiter")
+            populate(paths)
+            device_id = service.get_status()["device_id"]
+            self.assertEqual(DeckySyncService(paths=paths, hardware_product="Jupiter").get_status()["device_id"],
+                             device_id)
+            self.assertTrue(service.quick_connect_pat("ghp_mock_secret")["ok"])
+            self.assertTrue(service.push_snapshot()["ok"])
+            self.assertNotIn(device_id, devices)
+            devices[device_id] = count
+        listed = service.list_remote_devices()["devices"]
+        self.assertEqual({d["device_id"]: d["plugin_count"] for d in listed}, devices)
+        for saved_id in ("steam-deck-lcd", "my-deck"):
+            service.update_device_config(device_id=saved_id)
+            self.assertEqual(DeckySyncService(paths=paths).get_status()["device_id"], saved_id)
+
+    def test_import_and_undo_protect_plugin_metadata(self) -> None:
+        _, target = self._backup_pair()
+        with patch("py_modules.installer._resolve_decky_user_ids", return_value=(1000, 1000)), \
+                patch("py_modules.installer.os.chown") as chown:
+            result = target.apply_pull(
+                remote_device_id="source", trigger_restart=False, selections=[
+                    {"folder_name": "Custom-Sideload-Tool", "install_plugin": True, "import_settings": True},
+                    {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+                    {"folder_name": "SDH-CssLoader", "install_plugin": True},
+                ])
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        owners = {}
+        for call in chown.call_args_list:
+            path, uid, gid = call.args
+            self.assertFalse(call.kwargs.get("follow_symlinks", True))
+            owners[tuple(Path(path).parts[-2:])] = (uid, gid)
+        for folder in ("Custom-Sideload-Tool", "Local-Only-Helper"):
+            self.assertEqual(owners[("plugins", folder)], (0, 0))
+            self.assertEqual(owners[(folder, "plugin.json")], (0, 0))
+            self.assertEqual(owners[(folder, "package.json")], (1000, 1000))
+        self.assertEqual(owners[("SDH-CssLoader", "package.json")], (0, 0))
+        self.assertEqual(owners[("custom-sideload-tool", "settings.json")], (1000, 1000))
+        restored = target.paths.plugins_dir / "Local-Only-Helper"
+        for path in (restored, restored / "plugin.json"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o755)
+
+    def test_undo_ignores_legacy_and_replaced_archives(self) -> None:
+        _, target = self._backup_pair()
+        legacy = target.paths.runtime_dir / "local-rollback.tar.gz"
+        legacy.write_bytes(b"untrusted")
+        self.assertFalse(target.get_status()["rollback_available"])
+        self.assertFalse(target.undo_last_pull(trigger_restart=False)["ok"])
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                   selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        self.assertTrue(result["ok"], result)
+        archive = target.paths.rollback_archive_path
+        self.assertEqual(archive.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(legacy.read_bytes(), b"untrusted")
+        archive.chmod(0o644)
+        self.assertFalse(target.get_status()["rollback_available"])
+        self.assertFalse(target.undo_last_pull(trigger_restart=False)["ok"])
+        archive.unlink()
+        archive.symlink_to(legacy)
+        self.assertFalse(target.get_status()["rollback_available"])
+        self.assertFalse(target.undo_last_pull(trigger_restart=False)["ok"])
+
+    def test_incomplete_plugin_folder_survives_undo_and_automatic_rollback(self) -> None:
+        _, target = self._backup_pair()
+        partial = target.paths.plugins_dir / "Custom-Sideload-Tool"
+        partial.mkdir()
+        (partial / "unfinished").write_bytes(b"local")
+        other = target.paths.plugins_dir / "Local-Only-Helper" / "plugin.json"
+        original = other.read_bytes()
+        options = dict(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": partial.name, "install_plugin": True},
+            {"folder_name": other.parent.name, "uninstall_local": True},
+        ])
+        with patch("py_modules.installer._resolve_decky_user_ids", return_value=(1000, 1000)), \
+                patch("py_modules.installer.os.chown"):
+            for fail in (False, True):
+                with self.subTest(fail=fail):
+                    if fail:
+                        with patch("py_modules.installer.atomic_write_json", side_effect=OSError("receipt failed")):
+                            self.assertIn("Restored the pre-pull files", target.apply_pull(**options)["error"])
+                    else:
+                        self.assertTrue(target.apply_pull(**options)["ok"])
+                        self.assertTrue((partial / "plugin.json").is_file())
+                        result = target.undo_last_pull(trigger_restart=False)
+                        self.assertTrue(result["ok"], result)
+                    self.assertEqual((partial / "unfinished").read_bytes(), b"local")
+                    self.assertFalse((partial / "plugin.json").exists())
+                    self.assertEqual(partial.stat().st_mode & 0o777, 0o755)
+                    self.assertEqual(other.read_bytes(), original)
+
+    def test_different_mounts_block_import_and_undo_before_any_changes(self) -> None:
+        _, target = self._backup_pair()
+        local = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        other = target.paths.plugins_dir / "Local-Only-Helper" / "plugin.json"
+        original = local.read_bytes()
+        options = dict(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "SDH-CssLoader", "import_settings": True},
+            {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+        ])
+        with patch("py_modules.installer._mount_id", side_effect=[1, 2]):
+            self.assertIn("same mount", target.apply_pull(**options)["error"])
+        self.assertEqual(local.read_bytes(), original)
+        self.assertTrue(other.is_file())
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        self.assertTrue(target.apply_pull(**options)["ok"])
+        imported = local.read_bytes()
+        with patch("py_modules.installer._mount_id", side_effect=[1, 2]):
+            self.assertIn("same mount", target.undo_last_pull(trigger_restart=False)["error"])
+        self.assertEqual(local.read_bytes(), imported)
+        self.assertFalse(other.exists())
+
+    def test_failed_settings_swap_keeps_live_directory_on_import_and_undo(self) -> None:
+        _, target = self._backup_pair()
+        local = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        first = target.paths.all_settings_dir / "custom-sideload-tool" / "settings.json"
+        options = dict(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "Custom-Sideload-Tool", "import_settings": True},
+            {"folder_name": "SDH-CssLoader", "import_settings": True},
+        ])
+        for undo in (False, True):
+            with self.subTest(undo=undo):
+                if undo:
+                    self.assertTrue(target.apply_pull(**options)["ok"])
+                else:
+                    self.assertFalse(first.parent.exists())
+                original = local.read_bytes()
+                inode = local.parent.stat().st_ino
+                with patch("py_modules.installer._exchange_directories",
+                           side_effect=OSError(errno.EXDEV, "cross-device rename")):
+                    result = target.undo_last_pull(trigger_restart=False) if undo else target.apply_pull(**options)
+                self.assertIn("cross-device rename", result["error"])
+                self.assertNotIn("Automatic rollback failed", result["error"])
+                self.assertEqual(local.read_bytes(), original)
+                self.assertEqual(local.parent.stat().st_ino, inode)
+                if not undo:
+                    self.assertIn("Restored the pre-pull files", result["error"])
+                    self.assertFalse(first.parent.exists())
+
+    def test_full_disk_reverses_import_without_unpacking_snapshot(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        local = paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        plugin = paths.plugins_dir / "SDH-CssLoader" / "package.json"
+        removed = paths.plugins_dir / "Local-Only-Helper" / "plugin.json"
+        originals = [(path, path.read_bytes(), path.parent.stat().st_ino) for path in (local, plugin, removed)]
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with patch("py_modules.installer.atomic_write_json", side_effect=full) as receipt, \
+                patch.object(tarfile.TarFile, "extractall", side_effect=full) as extract:
+            result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+                {"folder_name": "SDH-CssLoader", "install_plugin": True, "import_settings": True},
+                {"folder_name": "Custom-Sideload-Tool", "install_plugin": True, "import_settings": True},
+                {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+            ])
+        receipt.assert_called_once()
+        self.assertIn("No space left", result["error"])
+        self.assertIn("Restored the pre-pull files", result["error"])
+        extract.assert_not_called()
+        for path, contents, inode in originals:
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertEqual(path.parent.stat().st_ino, inode)
+        self.assertFalse((paths.plugins_dir / "Custom-Sideload-Tool").exists())
+        self.assertFalse((paths.all_settings_dir / "custom-sideload-tool").exists())
+        self.assertTrue(paths.rollback_available())
+        self.assertFalse(paths.receipt_path.exists())
+
+    def test_failed_import_rollback_keeps_settings_saved_after_snapshot(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        exchange = installer._exchange_directories
+
+        def save_then_swap(staged: Path, live: Path) -> None:
+            if (staged / "late.json").exists():
+                raise OSError(errno.ENOSPC, "rollback swap failed")
+            # A running plugin saves after the snapshot, just before the import swap.
+            (live / "late.json").write_bytes(b"new settings")
+            exchange(staged, live)
+
+        with patch.object(installer, "_exchange_directories", side_effect=save_then_swap), \
+                patch.object(installer, "atomic_write_json", side_effect=OSError(errno.ENOSPC, "receipt failed")):
+            result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+                {"folder_name": "SDH-CssLoader", "import_settings": True},
+            ])
+
+        self.assertIn("receipt failed", result["error"])
+        self.assertIn("rollback swap failed", result["error"])
+        self.assertTrue(paths.rollback_available())
+        with tarfile.open(paths.rollback_archive_path) as archive:
+            self.assertNotIn("settings/SDH-CssLoader/late.json", archive.getnames())
+        copies = list(paths.rollback_archive_path.parent.glob("*/settings/SDH-CssLoader/late.json"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), b"new settings")
+        recovery = copies[0].parents[2]
+        self.assertEqual(recovery.stat().st_mode & 0o777, 0o700)
+        self.assertIn(str(recovery), result["error"])
+
+    def test_staging_cleanup_failure_preserves_import_and_undo_results(self) -> None:
+        source, target = self._backup_pair()
+        relative = "SDH-CssLoader/config.json"
+        local = target.paths.all_settings_dir / relative
+        original = local.read_bytes()
+        imported = (source.paths.all_settings_dir / relative).read_bytes()
+        rmdir = os.rmdir
+
+        def busy_staging(path, *args, **kwargs):
+            if Path(path).name == "SDH-CssLoader":
+                raise OSError(errno.ENOTEMPTY, "Directory not empty")
+            return rmdir(path, *args, **kwargs)
+
+        with patch("os.rmdir", side_effect=busy_staging), \
+                patch("py_modules.installer.decky", create=True) as decky, \
+                patch("py_modules.installer.trigger_detached_decky_restart", return_value=True) as restart_pull, \
+                patch("main.trigger_detached_decky_restart", return_value=True) as restart_undo:
+            for action, expected in (("pull", imported), ("rollback", original)):
+                with self.subTest(action=action):
+                    if action == "pull":
+                        result = target.apply_pull(remote_device_id="source", selections=[
+                            {"folder_name": "SDH-CssLoader", "import_settings": True},
+                        ])
+                    else:
+                        result = target.undo_last_pull()
+                    self.assertTrue(result["ok"], result)
+                    self.assertTrue(result["restart_scheduled"])
+                    self.assertEqual(local.read_bytes(), expected)
+                    self.assertEqual(target.get_status()["pending_receipt"]["action"], action)
+                    decky.logger.warning.assert_called_once()
+                    decky.logger.warning.reset_mock()
+            restart_pull.assert_called_once()
+            restart_undo.assert_called_once()
+
+    def test_unsafe_import_workspace_fails_before_any_changes(self) -> None:
+        _, target = self._backup_pair()
+        private = target.paths.rollback_archive_path.parent
+        settings = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        before = settings.read_bytes()
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        private.symlink_to(target.paths.runtime_dir)
+        self.assertFalse(target.apply_pull(**options)["ok"])
+        private.unlink()
+        private.mkdir()
+        private.chmod(0o755)
+        self.assertFalse(target.apply_pull(**options)["ok"])
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        self.assertEqual(settings.read_bytes(), before)
+
+    def test_incomplete_settings_never_write_through_local_links(self) -> None:
+        source, target = self._backup_pair()
+        (source.paths.all_settings_dir / "SDH-CssLoader" / "omitted").symlink_to("missing")
+        self.assertTrue(source.push_snapshot()["ok"])
+        local = target.paths.all_settings_dir / "SDH-CssLoader"
+        (local / "config.json").rename(local / "other.json")
+        (local / "config.json").symlink_to("other.json")
+        before = (local / "other.json").read_bytes()
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                   selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        self.assertIn("linked settings path", result["error"])
+        self.assertEqual((local / "other.json").read_bytes(), before)
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+
+    def test_rollback_rejects_unlisted_members_before_removing_files(self) -> None:
+        _, target = self._backup_pair()
+        local = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        (local.parent / "link").symlink_to(self.tmp_path)
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                   selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        self.assertTrue(result["ok"], result)
+        imported = local.read_bytes()
+        archive = target.paths.rollback_archive_path
+        original = archive.read_bytes()
+        for name in ("plugins/unlisted/plugin.json", "settings/decky-sync/other",
+                     "settings/SDH-CssLoader/../other", "settings/SDH-CssLoader/config.json",
+                     "settings/SDH-CssLoader/link/through-link"):
+            with self.subTest(name=name):
+                with tarfile.open(fileobj=io.BytesIO(original), mode="r:gz") as src, \
+                        tarfile.open(archive, "w:gz") as dst:
+                    for member in src:
+                        dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+                    dst.addfile(tarfile.TarInfo(name))
+                self.assertFalse(target.undo_last_pull(trigger_restart=False)["ok"])
+                self.assertEqual(local.read_bytes(), imported)
+                self.assertFalse((self.tmp_path / "through-link").exists())
+
+    def test_local_settings_links_survive_undo_and_automatic_rollback(self) -> None:
+        _, target = self._backup_pair()
+        settings = target.paths.all_settings_dir / "SDH-CssLoader"
+        original = (settings / "config.json").read_bytes()
+        outside = self.tmp_path / "external"
+        outside.write_bytes(b"unchanged")
+        (settings / "venv/bin").mkdir(parents=True)
+        links = {"venv/bin/python": str(outside), "venv/bin/python3": "python", "venv/lib64": "lib"}
+        for name, dest in links.items():
+            (settings / name).symlink_to(dest)
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                if fail:
+                    with patch("py_modules.installer.atomic_write_json", side_effect=OSError("receipt failed")):
+                        self.assertIn("Restored the pre-pull files", target.apply_pull(**options)["error"])
+                else:
+                    result = target.apply_pull(**options)
+                    self.assertTrue(result["ok"], result)
+                    self.assertNotEqual((settings / "config.json").read_bytes(), original)
+                    self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+                self.assertEqual((settings / "config.json").read_bytes(), original)
+                self.assertEqual(outside.read_bytes(), b"unchanged")
+                for name, dest in links.items():
+                    self.assertEqual(os.readlink(settings / name), dest)
+
+    def test_first_run_device_id_write_never_drops_a_concurrent_save(self) -> None:
+        paths = create_mock_deck_paths(self.tmp_path / "fresh")
+        service = DeckySyncService(paths=paths, hardware_product="Jupiter")
+        real_write = config_module.atomic_write_json
+        first_write = threading.Event()
+        saved = threading.Event()
+
+        def slow_first_write(path, data, **kwargs):
+            if not first_write.is_set():
+                first_write.set()
+                saved.wait(0.5)  # Without the lock, save_config finishes here.
+            real_write(path, data, **kwargs)
+
+        with patch("py_modules.config.atomic_write_json", side_effect=slow_first_write):
+            status = threading.Thread(target=service.get_status)
+            status.start()
+            self.assertTrue(first_write.wait(5))
+
+            def link_repo() -> None:
+                service.config.save_config({"repo_owner": "someone", "repo_private_verified": True})
+                saved.set()
+
+            linker = threading.Thread(target=link_repo)
+            linker.start()
+            status.join(5)
+            linker.join(5)
+        stored = json.loads(paths.config_path.read_text())
+        self.assertEqual(stored["repo_owner"], "someone")
+        self.assertTrue(stored["repo_private_verified"])
+        self.assertTrue(stored["device_id"])
+
+        other = DeckySyncService(paths=create_mock_deck_paths(self.tmp_path / "readonly"), hardware_product="Jupiter")
+        with patch("py_modules.config.atomic_write_json", side_effect=PermissionError("read-only")):
+            first = other.get_status()["device_id"]
+            self.assertEqual(other.get_status()["device_id"], first)
+
+    def test_snapshot_reads_never_follow_a_directory_swapped_for_a_link(self) -> None:
+        source, target = self._backup_pair()
+        (source.paths.all_settings_dir / "SDH-CssLoader" / "omitted").symlink_to("missing")
+        self.assertTrue(source.push_snapshot()["ok"])  # Incomplete backup: merges local files.
+        secret_dir = self.tmp_path / "root-only"
+        secret_dir.mkdir()
+        (secret_dir / "secret").write_bytes(b"root secret")
+        local = target.paths.all_settings_dir / "SDH-CssLoader"
+        (local / "sub").mkdir()
+        (local / "sub" / "file").write_bytes(b"local")
+        real_stat = os.stat
+
+        def swap_after_check(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path == "sub" and kwargs.get("dir_fd") is not None and not (local / "sub").is_symlink():
+                (local / "sub").rename(local / "moved")
+                (local / "sub").symlink_to(secret_dir)
+            return info
+
+        def reset() -> None:
+            if (local / "sub").is_symlink():
+                (local / "sub").unlink()
+                (local / "moved").rename(local / "sub")
+
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        with patch("py_modules.installer.os.stat", side_effect=swap_after_check):
+            result = target.apply_pull(**options)
+        self.assertIn("File changed while reading: sub", result["error"])
+        reset()
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        self.assertEqual((local / "sub" / "file").read_bytes(), b"local")
+
+        with patch("py_modules.installer.os.stat", side_effect=swap_after_check):
+            with self.assertRaisesRegex(InstallError, "File changed while reading"):
+                create_rollback_snapshot(target.paths, affected_plugins=[], affected_settings=["SDH-CssLoader"],
+                                         remote_device_id="source")
+        reset()
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        self.assertNotIn(b"root secret", b"".join(p.read_bytes() for p in local.rglob("*") if p.is_file()))
+
+    def test_undo_restores_nothing_when_a_later_step_fails(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        css_settings = paths.all_settings_dir / "SDH-CssLoader"
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "SDH-CssLoader", "install_plugin": True, "import_settings": True},
+            {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+        ])
+        self.assertTrue(result["ok"], result)
+        css_package = paths.plugins_dir / "SDH-CssLoader" / "package.json"
+        imported_package = css_package.read_bytes()
+        imported_settings = (css_settings / "config.json").read_bytes()
+        moved = self.tmp_path / "moved-settings"
+        css_settings.rename(moved)
+        css_settings.symlink_to(moved)
+        result = target.undo_last_pull(trigger_restart=False)
+        self.assertIn("Expected a settings directory", result["error"])
+        self.assertIn("current files were kept", result["error"])
+        self.assertEqual(css_package.read_bytes(), imported_package)
+        self.assertFalse((paths.plugins_dir / "Local-Only-Helper").exists())
+        self.assertTrue(css_settings.is_symlink())
+        self.assertEqual((moved / "config.json").read_bytes(), imported_settings)
+        self.assertTrue(paths.rollback_available())
+
+    def test_failed_undo_recovery_keeps_the_only_copy_of_current_settings(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        first = paths.all_settings_dir / "First"
+        create_rollback_snapshot(paths, affected_plugins=[], affected_settings=["First", "SDH-CssLoader"],
+                                 remote_device_id="source")
+        first.mkdir()
+        (first / "current").write_bytes(b"edited after import")
+
+        def restart_plugin_then_fail(*_args):
+            # Undo moved First aside. A running plugin recreates it before the next swap fails.
+            first.mkdir()
+            (first / "defaults").touch()
+            raise OSError("swap failed")
+
+        with patch("py_modules.installer._exchange_directories", side_effect=restart_plugin_then_fail):
+            result = target.undo_last_pull(trigger_restart=False)
+        self.assertIn("Restoring the current files also failed", result["error"])
+        self.assertTrue((first / "defaults").exists())
+        private = paths.rollback_archive_path.parent
+        copies = list(private.glob("*/previous-settings/First/current"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), b"edited after import")
+        recovery = copies[0].parents[2]
+        self.assertEqual(recovery.stat().st_mode & 0o777, 0o700)
+        self.assertIn(str(recovery), result["error"])
+        self.assertTrue(paths.rollback_available())
+
+    def test_undo_receipt_failure_keeps_import_and_allows_retry(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "SDH-CssLoader", "install_plugin": True, "import_settings": True},
+            {"folder_name": "Custom-Sideload-Tool", "install_plugin": True, "import_settings": True},
+            {"folder_name": "Local-Only-Helper", "uninstall_local": True},
+        ])
+        self.assertTrue(result["ok"], result)
+        removed = paths.plugins_dir / "Local-Only-Helper"
+        imported = [paths.plugins_dir / "SDH-CssLoader" / "package.json",
+                    paths.all_settings_dir / "SDH-CssLoader" / "config.json",
+                    paths.plugins_dir / "Custom-Sideload-Tool" / "plugin.json",
+                    paths.all_settings_dir / "custom-sideload-tool" / "settings.json",
+                    paths.receipt_path]
+        before = {path: path.read_bytes() for path in imported}
+        with patch("py_modules.installer.atomic_write_json", side_effect=OSError(errno.ENOSPC, "disk full")), \
+                patch("main.trigger_detached_decky_restart") as restart:
+            result = target.undo_last_pull()
+        self.assertIn("disk full", result["error"])
+        restart.assert_not_called()
+        self.assertFalse(removed.exists())
+        self.assertEqual({path: path.read_bytes() for path in imported}, before)
+        self.assertEqual(list(paths.rollback_archive_path.parent.iterdir()), [paths.rollback_archive_path])
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertTrue(removed.is_dir())
+        self.assertEqual(target.get_status()["pending_receipt"]["action"], "rollback")
+
+    def test_undo_replaces_a_new_settings_link_without_following_it(self) -> None:
+        _, target = self._backup_pair()
+        new_settings = target.paths.all_settings_dir / "custom-sideload-tool"
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "Custom-Sideload-Tool", "import_settings": True},
+        ])
+        self.assertTrue(result["ok"], result)
+        outside = self.tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep").write_bytes(b"keep")
+        shutil.rmtree(new_settings)
+        new_settings.symlink_to(outside)
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertFalse(new_settings.exists() or new_settings.is_symlink())
+        self.assertEqual((outside / "keep").read_bytes(), b"keep")
+
+    def test_plugins_with_links_and_hardlinks_can_be_backed_up_and_restored(self) -> None:
+        _, target = self._backup_pair()
+        plugin = target.paths.plugins_dir / "Local-Only-Helper"
+        outside = self.tmp_path / "outside-file"
+        outside.write_bytes(b"outside")
+        (plugin / "bin").mkdir()
+        (plugin / "bin" / "python3").write_bytes(b"interpreter")
+        (plugin / "bin" / "python").symlink_to("python3")
+        (plugin / "bin" / "absolute").symlink_to(outside)
+        (plugin / "bin" / "plugin.json").symlink_to("../plugin.json")
+        os.link(plugin / "bin" / "python3", plugin / "bin" / "hardlink")
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": plugin.name, "uninstall_local": True}])
+        with patch("py_modules.installer._resolve_decky_user_ids", return_value=(1000, 1000)), \
+                patch("py_modules.installer.os.chown"):
+            result = target.apply_pull(**options)
+            self.assertTrue(result["ok"], result)
+            self.assertFalse(plugin.exists())
+            result = target.undo_last_pull(trigger_restart=False)
+            self.assertTrue(result["ok"], result)
+        self.assertEqual(os.readlink(plugin / "bin" / "python"), "python3")
+        self.assertEqual(os.readlink(plugin / "bin" / "absolute"), str(outside))
+        self.assertEqual(os.readlink(plugin / "bin" / "plugin.json"), "../plugin.json")
+        self.assertEqual((plugin / "bin" / "hardlink").read_bytes(), b"interpreter")
+        self.assertEqual(outside.read_bytes(), b"outside")
+        self.assertTrue((plugin / "plugin.json").is_file())
+
+    def test_import_rejects_linked_plugin_manifest_before_replacing_snapshot(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        plugin = paths.plugins_dir / "Local-Only-Helper"
+        manifest = plugin / "plugin.json"
+        create_rollback_snapshot(paths, affected_plugins=[plugin.name], affected_settings=[], remote_device_id="source")
+        original = paths.rollback_archive_path.read_bytes()
+        manifest.rename(plugin / "manifest.json")
+        manifest.symlink_to("manifest.json")
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                   selections=[{"folder_name": plugin.name, "uninstall_local": True}])
+        self.assertFalse(result["ok"], result)
+        self.assertIn("plugin.json", result["error"])
+        self.assertTrue(manifest.is_symlink())
+        self.assertEqual(paths.rollback_archive_path.read_bytes(), original)
+
+    def test_undo_rejects_archived_plugin_manifest_link_before_changing_files(self) -> None:
+        _, target = self._backup_pair()
+        paths = target.paths
+        plugin = paths.plugins_dir / "Local-Only-Helper"
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                   selections=[{"folder_name": plugin.name, "uninstall_local": True}])
+        self.assertTrue(result["ok"], result)
+        archive = paths.rollback_archive_path
+        with tarfile.open(fileobj=io.BytesIO(archive.read_bytes()), mode="r:gz") as src, \
+                tarfile.open(archive, "w:gz") as dst:
+            for member in src:
+                if member.name == f"plugins/{plugin.name}/plugin.json":
+                    member.type, member.linkname, member.size = tarfile.SYMTYPE, "package.json", 0
+                dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+        result = target.undo_last_pull(trigger_restart=False)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("plugin.json", result["error"])
+        self.assertFalse(plugin.exists())
+        self.assertEqual(target.get_status()["pending_receipt"]["action"], "pull")
+
+    def test_snapshot_manifest_leaves_out_decky_sync_itself(self) -> None:
+        _, target = self._backup_pair()
+        self_dir = target.paths.plugins_dir / "decky-sync"
+        self_dir.mkdir(exist_ok=True)
+        create_rollback_snapshot(target.paths, affected_plugins=["decky-sync", "Local-Only-Helper"],
+                                 affected_settings=["decky-sync"], remote_device_id="source")
+        result = restore_rollback_snapshot(target.paths)
+        self.assertTrue(result["restored"])
+        self.assertTrue(self_dir.is_dir())
+        self.assertTrue((target.paths.plugins_dir / "Local-Only-Helper" / "plugin.json").is_file())
 
     def test_device_flow_and_private_repo_enforcement(self) -> None:
         svc = self._new_service("deck-a", "Galileo")
@@ -359,21 +934,95 @@ class DeckySyncTestSuite(unittest.TestCase):
         original_package = css_package.read_bytes()
         original_local_plugin = local_plugin.read_bytes()
 
-        with patch("py_modules.installer.shutil.move", side_effect=OSError("move failed")):
+        custom = deck_b.paths.plugins_dir / "Custom-Sideload-Tool"
+        custom.mkdir()
+        (custom / "main.py").write_bytes(b"original")
+        original_inode = custom.stat().st_ino
+        rename = os.rename
+
+        def fail_install(src, dst, *args, **kwargs):
+            if Path(src).parent.name == "plugins" and Path(dst).name == custom.name:
+                raise OSError(errno.EIO, "plugin rename failed")
+            return rename(src, dst, *args, **kwargs)
+
+        with patch("py_modules.installer.os.rename", side_effect=fail_install), \
+                patch("py_modules.installer.shutil.copytree", wraps=shutil.copytree) as copy:
             result = deck_b.apply_pull(
                 remote_device_id="deck-a",
                 selections=[
                     {"folder_name": "Local-Only-Helper", "uninstall_local": True},
                     {"folder_name": "SDH-CssLoader", "install_plugin": True},
+                    {"folder_name": custom.name, "install_plugin": True},
                 ],
                 trigger_restart=False,
             )
 
         self.assertFalse(result["ok"])
+        self.assertIn("plugin rename failed", result["error"])
         self.assertIn("Restored the pre-pull files", result["error"])
+        copy.assert_not_called()
+        self.assertEqual(custom.stat().st_ino, original_inode)
+        self.assertEqual((custom / "main.py").read_bytes(), b"original")
         self.assertEqual(css_package.read_bytes(), original_package)
         self.assertEqual(local_plugin.read_bytes(), original_local_plugin)
         self.assertIsNone(deck_b.get_status()["pending_receipt"])
+
+    def test_shared_settings_import_once_and_undo(self) -> None:
+        source, target = self._backup_pair()
+        companion = source.paths.plugins_dir / "Tool-Companion"
+        companion.mkdir()
+        (companion / "plugin.json").write_text('{"name":"Tool Companion"}')
+        (companion / "package.json").write_text('{"name":"custom-sideload-tool"}')
+        self.assertTrue(source.push_snapshot()["ok"])
+        shared = "custom-sideload-tool"
+        local = target.paths.all_settings_dir / shared / "settings.json"
+        local.parent.mkdir()
+        local.write_bytes(b"local")
+        expected = (source.paths.all_settings_dir / shared / local.name).read_bytes()
+        diff = target.compute_diff("source")
+        selections = [
+            {"folder_name": item["folder_name"], "install_plugin": item["default_install_plugin"],
+             "import_settings": item["default_import_settings"]}
+            for item in diff["items"] if item["settings_folder"] == shared
+        ]
+        self.assertEqual(len(selections), 2)
+        with patch.object(target.github, "get_blob_bytes", wraps=target.github.get_blob_bytes) as reads:
+            result = target.apply_pull(remote_device_id="source", trigger_restart=False,
+                                       require_preview=True, selections=selections)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["receipt"]["imported_settings"], [shared])
+        self.assertCountEqual(result["receipt"]["installed_plugins"], ["Custom-Sideload-Tool", companion.name])
+        self.assertEqual([call.args[-1] for call in reads.call_args_list].count(compute_git_blob_sha1(expected)), 1)
+        self.assertEqual(local.read_bytes(), expected)
+        progress = target.get_pull_progress()
+        self.assertEqual(progress["current"], progress["total"])
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertEqual(local.read_bytes(), b"local")
+
+    def test_conflicting_shared_settings_preserve_live_files_and_undo(self) -> None:
+        _, target = self._backup_pair()
+        local = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        original = local.read_bytes()
+        archive = create_rollback_snapshot(target.paths, affected_plugins=[], affected_settings=[local.parent.name],
+                                           remote_device_id="previous")
+        before = archive.read_bytes()
+        snapshot = target.github.fetch_remote_device_snapshot(
+            token="ghp_mock_secret", owner="testdeckuser", repo="decky-sync-vault",
+            branch="main", remote_device_id="source")
+        first = next(p for p in snapshot["plugins"] if p["folder_name"] == local.parent.name)
+        for change in ({"settings_complete": False}, {"settings_hashes": {"config.json": "0" * 64}},
+                       {"settings_blobs": {"config.json": "1" * 40}}):
+            with self.subTest(change=change):
+                second = {**first, "folder_name": "Companion", **change}
+                with self.assertRaisesRegex(InstallError, "Conflicting settings"):
+                    apply_pull_plan(
+                        paths=target.paths, remote_snapshot={"plugins": [first, second]},
+                        selections=[{"folder_name": p["folder_name"], "import_settings": True}
+                                    for p in (first, second)],
+                        github_client=target.github, token="ghp_mock_secret", owner="testdeckuser",
+                        repo="decky-sync-vault", trigger_restart=False)
+                self.assertEqual(local.read_bytes(), original)
+                self.assertEqual(archive.read_bytes(), before)
 
     def test_incomplete_and_legacy_settings_preserve_local_files(self) -> None:
         deck_a = self._new_service("deck-a", "Galileo")
@@ -476,6 +1125,64 @@ class DeckySyncTestSuite(unittest.TestCase):
             zf.writestr("../../evil.txt", b"pwned")
         with self.assertRaises(InstallError):
             safe_extract_zip(buf.getvalue(), self.tmp_path / "out" / "Plugin", "Plugin")
+
+    def test_zip_extraction_stays_pinned_when_plugins_directory_moves(self) -> None:
+        plugins = self.tmp_path / "plugins"
+        plugins.mkdir()
+        moved = self.tmp_path / "moved"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("Plugin/plugin.json", b"{}")
+            archive.writestr("Plugin/dist/index.js", b"ok")
+        original_open = zipfile.ZipFile.open
+
+        def move_before_write(archive, *args, **kwargs):
+            if not moved.exists():
+                plugins.rename(moved)
+                plugins.mkdir()
+            return original_open(archive, *args, **kwargs)
+
+        fd = os.open(plugins, os.O_DIRECTORY)
+        try:
+            with patch.object(zipfile.ZipFile, "open", move_before_write):
+                safe_extract_zip(buf.getvalue(), Path(f"/proc/self/fd/{fd}/Plugin"), "Plugin")
+        finally:
+            os.close(fd)
+        self.assertEqual((moved / "Plugin/plugin.json").read_bytes(), b"{}")
+        self.assertEqual((moved / "Plugin/dist/index.js").read_bytes(), b"ok")
+        self.assertEqual(list(plugins.iterdir()), [])
+
+    def test_zip_duplicate_entries_keep_the_last_copy(self) -> None:
+        buf = io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(buf, "w") as archive:
+                archive.writestr("Plugin/dist/index.js", b"old")
+                archive.writestr("Plugin/plugin.json", b"{}")
+                archive.writestr("Plugin/./plugin.json", b'{"name": "new"}')
+                archive.writestr("Plugin/dist/index.js", b"new")
+        dest = self.tmp_path / "Plugin"
+        safe_extract_zip(buf.getvalue(), dest, "Plugin")
+        self.assertEqual((dest / "dist/index.js").read_bytes(), b"new")
+        self.assertEqual((dest / "plugin.json").read_bytes(), b'{"name": "new"}')
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("Plugin/dist", b"file")
+            archive.writestr("Plugin/dist/index.js", b"js")
+        with self.assertRaisesRegex(InstallError, "Conflicting ZIP entries"):
+            safe_extract_zip(buf.getvalue(), dest, "Plugin")
+
+    def test_zip_rejects_absolute_entries_and_links_before_extraction(self) -> None:
+        link = zipfile.ZipInfo("Plugin/link")
+        link.external_attr = 0o120777 << 16
+        for name in ("/absolute.txt", link):
+            with self.subTest(name=name):
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as archive:
+                    archive.writestr(name, b"target")
+                with self.assertRaises(InstallError):
+                    safe_extract_zip(buf.getvalue(), self.tmp_path / "Plugin", "Plugin")
 
     def test_quick_connect_pat_and_file_import(self) -> None:
         svc = self._new_service("deck-quick", "Galileo")

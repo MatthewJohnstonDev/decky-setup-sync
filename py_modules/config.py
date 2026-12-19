@@ -4,9 +4,12 @@ import json
 import os
 import platform
 import re
+import secrets
 import socket
 import ssl
+import stat
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,7 +22,13 @@ DEFAULT_REPO_BRANCH = "main"
 DEFAULT_GITHUB_CLIENT_ID = ""
 MAX_BLOB_BYTES = 45 * 1024 * 1024  # Safe margin below GitHub's 50 MB blob limit
 
+# Decky recursively gives the host user ownership of data/ at startup.
+# Keep privileged import state in a reserved, non-plugin directory instead.
+IMPORT_STATE_DIR = ".decky-sync"
+ROLLBACK_ARCHIVE = "local-rollback.tar.gz"
+
 SELF_PLUGIN_NAMES = {
+    IMPORT_STATE_DIR,
     "decky-sync",
     "decky sync",
     "deckysync",
@@ -145,6 +154,10 @@ def detect_decky_version(decky_home: Path) -> str:
 
 
 def default_device_id(hardware_product: str | None = None) -> str:
+    return f"{_device_slug(hardware_product)}-{secrets.token_hex(5)}"
+
+
+def _device_slug(hardware_product: str | None) -> str:
     hw = (hardware_product or detect_hardware_product()).strip()
     hw_lower = hw.lower()
     host = socket.gethostname().strip()
@@ -230,12 +243,18 @@ class DeckyPaths:
         return self.decky_home / "settings"
 
     @property
-    def staging_dir(self) -> Path:
-        return self.runtime_dir / "staging"
-
-    @property
     def rollback_archive_path(self) -> Path:
-        return self.runtime_dir / "local-rollback.tar.gz"
+        return self.plugins_dir / IMPORT_STATE_DIR / ROLLBACK_ARCHIVE
+
+    def rollback_available(self) -> bool:
+        try:
+            return (
+                trusted_directory(self.plugins_dir.lstat())
+                and trusted_directory(self.rollback_archive_path.parent.lstat(), private=True)
+                and trusted_archive(self.rollback_archive_path.lstat())
+            )
+        except OSError:
+            return False
 
     @property
     def receipt_path(self) -> Path:
@@ -248,6 +267,20 @@ class DeckyPaths:
     @property
     def auth_path(self) -> Path:
         return self.settings_dir / "decky-sync-auth.json"
+
+
+def trusted_directory(info: os.stat_result, *, private: bool = False) -> bool:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    mode = stat.S_IMODE(info.st_mode)
+    return mode == 0o700 if private else not (mode & 0o022)
+
+
+def trusted_archive(info: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+        and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+    )
 
 
 def atomic_write_json(path: Path, data: Any, *, mode: int | None = None) -> None:
@@ -298,12 +331,16 @@ class ConfigStore:
     ) -> None:
         self.paths = paths
         self.hardware_product = hardware_product or detect_hardware_product()
+        self._initial_device_id = default_device_id(self.hardware_product)
+        # RPCs run in separate worker threads. Serialize every read-modify-write
+        # of config.json so persisting a new device ID cannot drop a save.
+        self._config_lock = threading.RLock()
         self.steamos_version = steamos_version or detect_steamos_version()
         self.decky_version = decky_version or detect_decky_version(paths.decky_home)
 
     def _default_config(self) -> dict[str, Any]:
         return {
-            "device_id": default_device_id(self.hardware_product),
+            "device_id": self._initial_device_id,
             "display_name": default_display_name(self.hardware_product),
             "repo_owner": "",
             "repo_name": DEFAULT_REPO_NAME,
@@ -316,12 +353,26 @@ class ConfigStore:
         }
 
     def load_config(self) -> dict[str, Any]:
+        with self._config_lock:
+            return self._load_config()
+
+    def _load_config(self) -> dict[str, Any]:
         cfg = self._default_config()
-        stored = read_json_file(self.paths.config_path, {})
+        stored = read_json_file(self.paths.config_path, None)
+        if stored is None and not self.paths.config_path.exists():
+            stored = {}
         if isinstance(stored, dict):
             for key in cfg:
                 if key in stored and stored[key] is not None:
                     cfg[key] = stored[key]
+            if not str(stored.get("device_id") or "").strip():
+                cfg["device_id"] = self._initial_device_id
+                # Persist the generated ID before the first backup, even across restarts.
+                # A read-only status call must still work if settings are not writable.
+                try:
+                    atomic_write_json(self.paths.config_path, {**stored, "device_id": cfg["device_id"]}, mode=0o600)
+                except OSError:
+                    pass
         cfg["device_id"] = slugify_device_id(str(cfg["device_id"]))
         if cfg["store_channel"] not in ("stable", "testing"):
             cfg["store_channel"] = "stable"
@@ -330,7 +381,11 @@ class ConfigStore:
         return cfg
 
     def save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
-        cfg = self.load_config()
+        with self._config_lock:
+            return self._save_config(updates)
+
+    def _save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+        cfg = self._load_config()
         for key in (
             "device_id",
             "display_name",
@@ -417,6 +472,6 @@ class ConfigStore:
             "repo_configured": repo_configured,
             "oauth_client_id": cfg["oauth_client_id"],
             "has_default_client_id": bool(DEFAULT_GITHUB_CLIENT_ID),
-            "rollback_available": self.paths.rollback_archive_path.is_file(),
+            "rollback_available": self.paths.rollback_available(),
             "pending_receipt": pending_receipt,
         }

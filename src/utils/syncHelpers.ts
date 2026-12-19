@@ -1,4 +1,4 @@
-import type { DiffItem, DiffStatus, PullSelection } from "../types";
+import type { DeviceManifest, DiffItem, DiffStatus, PullSelection } from "../types";
 
 export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "missing_locally",
@@ -33,6 +33,14 @@ export function formatRelativeTime(isoTimestamp: string, nowMs: number = Date.no
     return `${diffDays}d ago`;
   }
   return new Date(parsed).toISOString().slice(0, 10);
+}
+
+export function remoteDeviceLabel(device: DeviceManifest, devices: DeviceManifest[]): string {
+  const duplicate = devices.some(
+    (other) => other.device_id !== device.device_id && other.display_name === device.display_name
+  );
+  const name = duplicate ? device.device_id : device.display_name;
+  return `${name} (${device.plugin_count} plugins · ${formatRelativeTime(device.last_pushed_at)})`;
 }
 
 export function getStatusLabel(status: DiffStatus): string {
