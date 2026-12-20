@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -8,31 +10,26 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import (
-    HARDWARE_SENSITIVE_KEYWORDS,
     SELF_PLUGIN_NAMES,
     DeckyPaths,
     build_ssl_context,
-    read_json_file,
+    hardware_sensitive,
     valid_store_artifact,
 )
+from .schedule import BackupDeferred
 from .portable import heroic, protected_settings
 from .packager import compute_settings_hashes
 
-STORE_ENDPOINTS = {
-    "stable": "https://plugins.deckbrew.xyz/plugins",
-    "testing": "https://testing.deckbrew.xyz/plugins",
-}
+STORE_ENDPOINT = "https://plugins.deckbrew.xyz/plugins"
 
 
 def fetch_store_catalog(
-    channel: str = "stable",
     timeout: float = 15.0,
     opener: Callable[[urllib.request.Request, float], bytes] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch official Decky Store plugin catalog, returning [] on offline/network failures."""
-    url = STORE_ENDPOINTS.get(channel, STORE_ENDPOINTS["stable"])
     req = urllib.request.Request(
-        url,
+        STORE_ENDPOINT,
         headers={
             "Accept": "application/json",
             "User-Agent": "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-sync)",
@@ -53,11 +50,6 @@ def fetch_store_catalog(
 
 def _normalize_key(value: str) -> str:
     return "".join(ch for ch in (value or "").lower() if ch.isalnum())
-
-
-def _is_hardware_sensitive(folder_name: str, package_name: str, display_name: str, tags: list[str]) -> bool:
-    haystack = " ".join([folder_name, package_name, display_name, *tags]).lower()
-    return any(keyword in haystack for keyword in HARDWARE_SENSITIVE_KEYWORDS)
 
 
 def resolve_settings_directory(
@@ -124,17 +116,34 @@ def _match_store_version(
     return None
 
 
+def _read_metadata(directory: int, name: str, strict: bool) -> dict[str, Any]:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                data = json.load(stream)
+                if isinstance(data, dict) and (data or name == "package.json"):
+                    return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    if strict:
+        raise BackupDeferred("A plugin manifest could not be read. Check installed plugins.")
+    return {}
+
+
 def scan_local_plugins(
     paths: DeckyPaths,
     *,
     store_catalog: list[dict[str, Any]] | None = None,
-    store_channel: str = "stable",
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Scan installed Decky plugins & settings directories (excluding decky-sync itself)."""
     if not paths.plugins_dir.is_dir():
         return []
 
-    catalog = store_catalog if store_catalog is not None else fetch_store_catalog(channel=store_channel)
+    catalog = store_catalog if store_catalog is not None else fetch_store_catalog()
     store_lookup = _build_store_lookup(catalog)
     results: list[dict[str, Any]] = []
 
@@ -146,11 +155,15 @@ def scan_local_plugins(
             continue
 
         if any((entry / name).is_symlink() for name in ("plugin.json", "package.json")):
+            if strict:
+                raise BackupDeferred("A plugin manifest is a symbolic link.")
             continue
-        plugin_json = read_json_file(entry / "plugin.json", {})
-        package_json = read_json_file(entry / "package.json", {})
-        if not isinstance(package_json, dict):
-            package_json = {}
+        directory = os.open(entry, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            plugin_json = _read_metadata(directory, "plugin.json", strict)
+            package_json = _read_metadata(directory, "package.json", strict) if plugin_json else {}
+        finally:
+            os.close(directory)
         if not isinstance(plugin_json, dict) or not plugin_json:
             # Ignore non-plugin utility folders
             continue
@@ -188,7 +201,6 @@ def scan_local_plugins(
         upstream_repo = ""
         download_url = ""
         sha256_hash = ""
-        resolved_channel = store_channel
 
         if store_entry is not None:
             upstream_repo = str(store_entry.get("source", "")).strip()
@@ -211,14 +223,12 @@ def scan_local_plugins(
                 "version": version,
                 "author": author,
                 "source_type": source_type,
-                "store_channel": resolved_channel,
+                "store_channel": "stable",
                 "upstream_repo": upstream_repo,
                 "download_url": download_url,
                 "sha256": sha256_hash,
                 "requires_root": requires_root,
-                "hardware_sensitive": _is_hardware_sensitive(
-                    folder_name, package_name, display_name, [str(t) for t in tags]
-                ),
+                "hardware_sensitive": hardware_sensitive(folder_name, package_name, display_name, *map(str, tags)),
                 "heroic": heroic(folder_name, package_name, display_name),
                 "settings_folder": settings_folder,
                 "has_settings": bool(settings_hashes),

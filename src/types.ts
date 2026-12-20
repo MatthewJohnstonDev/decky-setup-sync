@@ -1,5 +1,3 @@
-export type StoreChannel = "stable" | "testing";
-
 export type DiffStatus =
   | "missing_locally"
   | "version_mismatch"
@@ -11,6 +9,7 @@ export interface PullReceipt {
   completed_at: string;
   action: "pull" | "rollback";
   source_device_id: string;
+  source_revision?: string | null;
   source_display_name?: string;
   installed_plugins?: string[];
   heroic_choices?: string[];
@@ -21,13 +20,25 @@ export interface PullReceipt {
   acknowledged: boolean;
 }
 
+export interface AutomaticBackupSettings {
+  trigger: "schedule" | "qam" | "both";
+  enabled: boolean;
+  interval_hours: number;
+  power_only: boolean;
+  changes_only: boolean;
+  notify_success: boolean;
+  notify_failure: boolean;
+}
+
 export interface PluginStatus {
+  automatic: AutomaticBackupSettings;
+  next_check: number | null;
+  backup_message: string;
   device_id: string;
   display_name: string;
   hardware_product: string;
   steamos_version: string;
   decky_version: string;
-  store_channel: StoreChannel;
   last_pushed_at: string;
   excluded_plugins: string[];
   include_heroic: boolean;
@@ -43,6 +54,18 @@ export interface PluginStatus {
   has_default_client_id: boolean;
   rollback_available: boolean;
   pending_receipt: PullReceipt | null;
+}
+
+export interface BackupVersion {
+  revision: string;
+  date: string;
+}
+
+export interface BackupHistoryPage {
+  ok: boolean;
+  error?: string;
+  versions: BackupVersion[];
+  next_cursor?: string | null;
 }
 
 export interface DeviceManifest {
@@ -63,7 +86,7 @@ export interface ScannedPlugin {
   version: string;
   author: string;
   source_type: "store" | "sideloaded";
-  store_channel: StoreChannel;
+  store_channel: "stable";
   upstream_repo: string;
   download_url: string;
   sha256: string;

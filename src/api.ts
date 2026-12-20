@@ -1,5 +1,7 @@
 import { call } from "@decky/api";
 import type {
+  BackupHistoryPage,
+  BackupVersion,
   DeviceAuthPollResult,
   DeviceAuthStartResult,
   DeviceDiffResponse,
@@ -10,13 +12,13 @@ import type {
   PullSelection,
   PushResult,
   ScannedPlugin,
-  StoreChannel,
 } from "./types";
 
 export const PULL_WIZARD_ROUTE = "/decky-sync/pull";
 
 export const pullWizardState: {
   selectedRemoteDeviceId: string;
+  backup?: BackupVersion;
 } = {
   selectedRemoteDeviceId: "",
 };
@@ -25,12 +27,16 @@ export async function getStatus(): Promise<PluginStatus> {
   return call<[], PluginStatus>("get_status");
 }
 
+export async function quickAccessClosed(): Promise<void> {
+  return call<[]>("quick_access_closed");
+}
+
 export async function updateDeviceConfig(updates: {
   device_id?: string;
   display_name?: string;
-  store_channel?: StoreChannel;
   oauth_client_id?: string;
   excluded_plugins?: string[];
+  automatic?: PluginStatus["automatic"];
 }): Promise<PluginStatus> {
   return call<[typeof updates], PluginStatus>("update_device_config", updates);
 }
@@ -126,6 +132,16 @@ export function canExportHeroic() {
   return typeof heroicBridge()?.exportForDeckySync === "function";
 }
 
+export async function submitAutomaticHeroic(requestId: string): Promise<void> {
+  let data: unknown = null;
+  try {
+    data = await heroicBridge()?.exportForDeckySync?.() ?? null;
+  } catch {
+    // A missing or failed export must leave the existing snapshot intact.
+  }
+  return call<[string, unknown]>("submit_heroic_export", requestId, data);
+}
+
 export async function pushSnapshot(excludedPlugins?: string[], includeHeroic = false): Promise<PushResult> {
   const data = includeHeroic ? await heroicBridge()?.exportForDeckySync?.() : null;
   if (includeHeroic && !data) throw Error("Heroic Integration is unavailable. Reload it and try again.");
@@ -146,22 +162,29 @@ export async function listRemoteDevices(): Promise<{
   }>("list_remote_devices");
 }
 
-export async function computeDiff(remoteDeviceId: string): Promise<DeviceDiffResponse> {
+export async function listBackupHistory(cursor: string | null): Promise<BackupHistoryPage> {
+  return call<[string | null], BackupHistoryPage>("list_backup_history", cursor);
+}
+
+export async function computeDiff(remoteDeviceId: string, revision?: string): Promise<DeviceDiffResponse> {
   // A missing provider or incomplete Steam scan must not block other plugins.
   const local = await heroicBridge()?.exportForDeckySync?.().catch(() => null);
-  return call<[string, unknown], DeviceDiffResponse>("compute_diff", remoteDeviceId, local ?? null);
+  return call<[string, unknown, string | null], DeviceDiffResponse>(
+    "compute_diff", remoteDeviceId, local ?? null, revision ?? null
+  );
 }
 
 export async function startPull(
   remoteDeviceId: string,
   selections: PullSelection[],
-  triggerRestart: boolean = true
+  triggerRestart: boolean = true,
+  revision?: string
 ): Promise<{ ok: boolean; started?: boolean; error?: string }> {
-  return call<[string, PullSelection[], boolean], {
+  return call<[string, PullSelection[], boolean, string | null], {
     ok: boolean;
     started?: boolean;
     error?: string;
-  }>("start_pull", remoteDeviceId, selections, triggerRestart);
+  }>("start_pull", remoteDeviceId, selections, triggerRestart, revision ?? null);
 }
 
 export async function getPullProgress(): Promise<PullProgress> {

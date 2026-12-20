@@ -858,6 +858,7 @@ def apply_pull_plan(
             "completed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "action": "pull",
             "source_device_id": remote_device_id,
+            "source_revision": remote_snapshot.get("revision"),
             "source_display_name": remote_device.get("display_name") or remote_device_id,
             "installed_plugins": installed_plugins,
             "imported_settings": imported_settings,

@@ -2,6 +2,13 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.6.0
+
+- Opt each device into automatic backups on a schedule, when Quick Access closes, or both. Checks run on external power by default, skip unchanged content, retry with backoff and notify once per failure streak. Automatic backups never overwrite a device folder changed elsewhere or confirm a removed plugin. Run a manual backup for those cases.
+- Browse this device’s backup history and selectively restore plugins and settings from a specific version with offline Undo.
+- Flag Battery Tracker as hardware-sensitive, including in older backups.
+- Remove the **Use Testing Store Catalog** option. Plugins are matched against the stable Decky Store catalog. Plugins that don’t match it are backed up as plugin ZIPs.
+
 ## v1.5.0
 
 - Transfer Heroic matches, sync preferences, collections, Favorites and Hidden games between devices. Choose which categories to import. Hidden games are unchecked by default, and device-specific settings stay local.

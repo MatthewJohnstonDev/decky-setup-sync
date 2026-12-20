@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { watchQuickAccess } from "../src/utils/quickAccess.ts";
 
 import {
+  automaticBackupLabel,
+  backupVersionLabel,
   buildDefaultSelections,
   formatRelativeTime,
   formatSettingsDiffDetails,
@@ -137,6 +140,15 @@ test("labels, colors, and settings diff formatting", () => {
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
 });
 
+test("backup labels use local time and distinguish versions from the same second", () => {
+  const date = "2026-12-20T11:00:00Z";
+  const revision = "abcdef0123456789".repeat(2) + "abcdef01";
+  const first = backupVersionLabel({ date, revision });
+  assert.equal(first, `${new Date(date).toLocaleString()} · abcdef01`);
+  assert.notEqual(first, backupVersionLabel({ date, revision: "b".repeat(40) }));
+  assert.equal(backupVersionLabel({ date: "", revision }), "Unknown date · abcdef01");
+});
+
 test("device picker distinguishes identical names using the vault folder ID", () => {
   const first = { device_id: "steam-deck-lcd-123", display_name: "Steam Deck LCD", plugin_count: 2, last_pushed_at: "" };
   const second = { ...first, device_id: "steam-deck-lcd-456" };
@@ -157,4 +169,90 @@ test("Heroic-only imports are actionable and independent from plugin and raw set
   assert.match(summarizePullPlan([item], selection).summaryText, /2 Heroic categories/);
   hero.portable = [];
   assert.equal(summarizePullPlan([item], selection).hasActions, false);
+});
+
+test("automatic backup status distinguishes pending, waiting, retries and no changes", () => {
+  const status = { automatic: { enabled: false }, next_check: 0, backup_message: "" };
+  const label = () => automaticBackupLabel(status, 100000);
+  assert.equal(label(), "Off");
+  status.automatic.enabled = true;
+  assert.equal(label(), "Backup pending");
+  status.backup_message = "Waiting for external power.";
+  assert.equal(label(), status.backup_message);
+  status.next_check = 400;
+  status.backup_message = "Check your connection.";
+  assert.equal(label(), "Check your connection. Next check in 5m");
+  status.next_check = 100 + 86400;
+  status.backup_message = "No changes found.";
+  assert.equal(label(), "No changes found. Next check in 24h");
+});
+
+test("Quick Access backup labels distinguish idle, queued and combined modes", () => {
+  const status = { automatic: { enabled: true, trigger: "qam" }, next_check: null, backup_message: "" };
+  assert.equal(automaticBackupLabel(status), "Next check when Quick Access closes");
+  status.next_check = 0;
+  assert.equal(automaticBackupLabel(status), "Backup pending");
+  status.automatic.trigger = "both";
+  status.next_check = 3600;
+  assert.equal(automaticBackupLabel(status, 0), "On Quick Access close or in 1h");
+});
+
+test("Quick Access visibility coalesces rapid closes and ignores startup and dismount", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let closes = 0;
+  const doc = Object.assign(new EventTarget(), { hidden: true });
+  const show = (visible) => {
+    doc.hidden = !visible;
+    doc.dispatchEvent(new Event("visibilitychange"));
+  };
+  const stop = watchQuickAccess(() => doc, () => undefined, () => ++closes);
+  t.mock.timers.tick(4000);
+  assert.equal(closes, 0);
+  show(true);
+  show(true);
+  t.mock.timers.tick(4000);
+  assert.equal(closes, 0);
+  show(false);
+  t.mock.timers.tick(1000);
+  show(true);
+  show(false);
+  t.mock.timers.tick(2999);
+  assert.equal(closes, 0);
+  t.mock.timers.tick(1);
+  assert.equal(closes, 1);
+  show(true);
+  show(false);
+  stop();
+  show(true);
+  show(false);
+  t.mock.timers.tick(4000);
+  assert.equal(closes, 1);
+});
+
+test("embedded Quick Access waits for an actual menu close across tab and window changes", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let open = true;
+  let closes = 0;
+  const stop = watchQuickAccess(() => undefined, () => open, () => ++closes);
+  t.mock.timers.tick(300);
+  open = undefined;
+  t.mock.timers.tick(4000);
+  assert.equal(closes, 0);
+  open = false;
+  t.mock.timers.tick(300);
+  t.mock.timers.tick(3000);
+  assert.equal(closes, 1);
+  stop();
+});
+
+test("settings summary shows counts only and preserves recommendations", () => {
+  const item = { ...SAMPLE_ITEMS[0], settings_diff: {
+    ...SAMPLE_ITEMS[0].settings_diff, added: ["new.json"], removed: ["old.json"],
+  }};
+  const selected = buildDefaultSelections([item]);
+  assert.equal(formatSettingsDiffDetails(item), "+1 new · ~1 changed · -1 local extra");
+  assert.match(formatSettingsDiffDetails({ ...item, heroic: true }), /raw device settings stay local/);
+  assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
+  assert.match(formatSettingsDiffDetails({ ...item, settings_diff: { ...item.settings_diff, differs: false } }), /match$/);
+  assert.deepEqual(buildDefaultSelections([item]), selected);
 });

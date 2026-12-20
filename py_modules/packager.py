@@ -5,12 +5,14 @@ import io
 import json
 import os
 import shutil
+import stat
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import portable
+from .schedule import BackupDeferred
 from .config import DEFAULT_REPO_BRANCH, MAX_BLOB_BYTES, SELF_PLUGIN_NAMES, VAULT_SCHEMA_VERSION, DeckyPaths
 
 SKIP_ZIP_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", "node_modules"}
@@ -23,39 +25,46 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _backup_files(root: Path, *, skipped_links: list[Path] | None = None) -> Iterator[Path]:
-    """Skip links, special files and entire cache trees before reading any contents."""
-    def is_link(path: Path) -> bool:
-        if not path.is_symlink():
-            return False
-        if skipped_links is not None:
-            skipped_links.append(path)
-        return True
+def _backup_files(root: Path, *, skipped_links: list[Path] | None = None) -> Iterator[tuple[str, BinaryIO]]:
+    """Pin live directories and open each file relative to its parent without following links."""
+    def visit(parent: int, prefix: str) -> Iterator[tuple[str, BinaryIO]]:
+        for name in sorted(os.listdir(parent)):
+            rel = prefix + name
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                if skipped_links is not None:
+                    skipped_links.append(root / rel)
+            elif stat.S_ISDIR(info.st_mode) and name not in SKIP_ZIP_DIR_NAMES:
+                child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    yield from visit(child, rel + "/")
+                finally:
+                    os.close(child)
+            elif stat.S_ISREG(info.st_mode) and name not in SKIP_ZIP_FILE_NAMES:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, "rb") as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise OSError("File changed during backup.")
+                    yield rel, stream
 
-    if is_link(root) or not root.is_dir():
-        return
-
-    def fail(exc: OSError) -> None:
-        raise exc
-
-    for parent, dirs, files in os.walk(root, onerror=fail):
-        directory = Path(parent)
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_ZIP_DIR_NAMES and not is_link(directory / d))
-        for name in sorted(files):
-            path = directory / name
-            if name not in SKIP_ZIP_FILE_NAMES and not is_link(path) and path.is_file():
-                yield path
+    parent = os.open(root.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory = os.open(root.name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            yield from visit(directory, "")
+        finally:
+            os.close(directory)
+    finally:
+        os.close(parent)
 
 
 def compute_settings_hashes(settings_dir: Path | None) -> dict[str, str]:
     """Return relative POSIX file paths mapped to SHA-256 hex digests."""
-    if not settings_dir or not settings_dir.is_dir():
+    if not settings_dir:
         return {}
     hashes: dict[str, str] = {}
-    for file_path in _backup_files(settings_dir):
-        rel = file_path.relative_to(settings_dir).as_posix()
-        with file_path.open("rb") as stream:
-            hashes[rel] = hashlib.file_digest(stream, "sha256").hexdigest()
+    for rel, stream in _backup_files(settings_dir):
+        hashes[rel] = hashlib.file_digest(stream, "sha256").hexdigest()
     return hashes
 
 
@@ -63,18 +72,18 @@ def build_sideloaded_zip(plugin_dir: Path, folder_name: str) -> bytes:
     """Repack a sideloaded plugin directory into a deterministic zip archive."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for file_path in _backup_files(plugin_dir):
-            if file_path.name.endswith(SKIP_ZIP_SUFFIXES):
+        for rel, src in _backup_files(plugin_dir):
+            if rel.endswith(SKIP_ZIP_SUFFIXES):
                 continue
-            arcname = f"{folder_name}/{file_path.relative_to(plugin_dir).as_posix()}"
+            arcname = f"{folder_name}/{rel}"
             info = zipfile.ZipInfo(arcname, date_time=FIXED_ZIP_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
             # Preserve executable bit for scripts/binaries cleanly on POSIX
-            mode = file_path.stat().st_mode & 0o777
+            mode = os.fstat(src.fileno()).st_mode & 0o777
             if not mode:
                 mode = 0o644
             info.external_attr = mode << 16
-            with file_path.open("rb") as src, zf.open(info, "w") as dst:
+            with zf.open(info, "w") as dst:
                 shutil.copyfileobj(src, dst)
     return buf.getvalue()
 
@@ -87,6 +96,7 @@ def _serialize_plugin_files(
     max_blob_bytes: int,
     files: dict[str, bytes],
     warnings: list[dict[str, Any]],
+    automatic: bool,
 ) -> None:
     """Serialize a single plugin's meta.json, optional plugin.zip, and settings/ under plugin_prefix."""
     folder_name = plugin["folder_name"]
@@ -125,14 +135,15 @@ def _serialize_plugin_files(
         and settings_dir.resolve() != paths.settings_dir.resolve()
     ):
         # Re-check the directory tree in case a link replaced a file since the scan.
-        for src_file in _backup_files(settings_dir, skipped_links=skipped_links):
-            rel_path = src_file.relative_to(settings_dir).as_posix()
+        for rel_path, stream in _backup_files(settings_dir, skipped_links=skipped_links):
             if rel_path not in plugin["settings_hashes"]:
+                if automatic:
+                    raise BackupDeferred("Settings changed during backup.")
                 continue
-            size = src_file.stat().st_size
+            size = os.fstat(stream.fileno()).st_size
             repo_path = f"{plugin_prefix}/settings/{rel_path}"
             if size <= max_blob_bytes:
-                raw = src_file.read_bytes()
+                raw = stream.read(max_blob_bytes + 1)
                 size = len(raw)
                 if size <= max_blob_bytes:
                     files[repo_path] = raw
@@ -172,6 +183,11 @@ def _serialize_plugin_files(
             not skipped_links and written_settings_hashes.keys() == plugin.get("settings_hashes", {}).keys()
         ),
     }
+    if automatic and (
+        not meta_payload["settings_complete"] or written_settings_hashes != plugin["settings_hashes"]
+        or (plugin["source_type"] == "sideloaded" and f"{plugin_prefix}/plugin.zip" not in files)
+    ):
+        raise BackupDeferred("Incomplete backup. Check settings links, file sizes and plugin files.")
     if plugin.get("heroic") and plugin.get("portable") is not None:
         hashes = {}
         for kind in portable.KINDS:
@@ -206,6 +222,7 @@ def build_device_snapshot_files(
     *,
     excluded_folders: set[str] | list[str] | None = None,
     max_blob_bytes: int = MAX_BLOB_BYTES,
+    automatic: bool = False,
 ) -> dict[str, Any]:
     """Serialize device.json, plugin meta.json, settings files, and sideloaded plugin.zips."""
     excluded = set(excluded_folders or ())
@@ -230,6 +247,7 @@ def build_device_snapshot_files(
             max_blob_bytes=max_blob_bytes,
             files=files,
             warnings=warnings,
+            automatic=automatic,
         )
 
     return {

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import errno
+import importlib.util
 import io
 import json
 import os
@@ -12,16 +14,18 @@ import threading
 import unittest
 import warnings
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from main import DeckySyncService
+from main import DeckySyncService, Plugin
 from py_modules import config as config_module
-from py_modules import installer
+from py_modules import installer, schedule
 from py_modules.config import MAX_BLOB_BYTES
 from py_modules.github_client import compute_git_blob_sha1
 from py_modules.installer import (
@@ -131,6 +135,294 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertTrue(source.push_snapshot([], data)["ok"])
         self.assertTrue(source.get_status()["include_heroic"])
         return source, target, slug, data
+
+    def test_automatic_defaults_power_and_destination(self):
+        source, target = self._backup_pair()
+        status = source.get_status()
+        self.assertEqual(status["automatic"], {
+            "enabled": False, "trigger": "schedule", "interval_hours": 24, "power_only": True, "changes_only": True,
+            "notify_success": False, "notify_failure": True,
+        })
+        for bad in ({"enabled": "true"}, {"enabled": True, "interval_hours": 0}):
+            self.assertFalse(source.update_device_config(automatic=bad)["automatic"]["enabled"])
+        target.run_due_backup(self.fail)
+        self.assertEqual(len(target.list_remote_devices()["devices"]), 1)
+        target.update_device_config(automatic={"enabled": True, "notify_success": True})
+        with patch("main.schedule.external_power", return_value=False):
+            self.assertIn("power", target.get_status()["backup_message"])
+            self.assertIsNone(target.run_due_backup(self.fail))
+        with patch("main.schedule.external_power", return_value=True):
+            self.assertIn("complete", target.run_due_backup(self.fail))
+            self.assertIsNone(target.run_due_backup(self.fail))
+        self.assertEqual(len(target.list_remote_devices()["devices"]), 2)
+        self.assertFalse(target.update_device_config(device_id="different")["automatic"]["enabled"])
+        target.update_device_config(automatic={"enabled": True})
+        self.assertFalse(target.logout()["plugin_status"]["automatic"]["enabled"])
+        source.update_device_config(automatic={"enabled": True})
+        self.assertTrue(source.quick_connect_pat("ghp_mock_secret", "other-vault")["ok"])
+        self.assertFalse(source.get_status()["automatic"]["enabled"])
+
+    def test_qam_only_requires_a_close_and_preserves_pending_checks(self):
+        _, target = self._backup_pair()
+        prefs = {"enabled": True, "trigger": "qam", "notify_success": True}
+        self.assertFalse(target.config.queue_qam_check())
+        self.assertFalse(target.update_device_config(automatic={**prefs, "trigger": "invalid"})["automatic"]["enabled"])
+        target.update_device_config(automatic={"enabled": True})
+        self.assertFalse(target.config.queue_qam_check())
+        status = target.update_device_config(automatic=prefs)
+        self.assertIsNone(status["next_check"])
+        plugin = Plugin()
+        plugin._service = target
+        with patch("main.schedule.external_power", return_value=True):
+            self.assertIsNone(target.run_due_backup(self.fail))
+            self.assertFalse(target.get_status()["last_pushed_at"])
+        with patch("main.schedule.external_power", return_value=False):
+            asyncio.run(plugin.quick_access_closed())
+            self.assertTrue(plugin._wake.is_set())
+            self.assertIn("power", target.get_status()["backup_message"])
+            self.assertIsNone(target.run_due_backup(self.fail))
+            self.assertFalse(target.get_status()["last_pushed_at"])
+        restarted = self._new_service("target", "Galileo")
+        with patch("main.schedule.external_power", return_value=True):
+            self.assertIn("complete", restarted.run_due_backup(self.fail))
+            self.assertIsNone(restarted.get_status()["next_check"])
+            self.assertTrue(restarted.config.queue_qam_check())
+            restarted.update_device_config(automatic={**prefs, "enabled": False})
+            self.assertFalse(restarted.config.queue_qam_check())
+            self.assertIsNone(restarted.update_device_config(automatic=prefs)["next_check"])
+
+    def test_qam_close_is_changes_only_and_keeps_the_schedule(self):
+        source, _ = self._backup_pair()
+        prefs = {"enabled": True, "trigger": "both", "changes_only": False,
+                 "power_only": False, "notify_success": True}
+        status = source.update_device_config(automatic=prefs)
+        deadline = status["next_check"]
+        commits = len(self.gh_server.commits)
+        with patch("main.time.time", return_value=deadline - 60), patch("py_modules.scanner.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(deadline - 60, timezone.utc)
+            self.assertTrue(source.config.queue_qam_check())
+            with patch.object(source.github, "_transport") as github:
+                self.assertIsNone(source.run_due_backup(self.fail))
+                github.assert_not_called()
+            self.assertIn("No changes", source.get_status()["backup_message"])
+            self.assertEqual(source.get_status()["next_check"], deadline)
+            self.assertEqual(len(self.gh_server.commits), commits)
+            (source.paths.all_settings_dir / "SDH-CssLoader/config.json").write_text("QAM change")
+            self.assertTrue(source.config.queue_qam_check())
+            self.assertIn("complete", source.run_due_backup(self.fail))
+            self.assertIn(b"QAM change", self.gh_server.blobs.values())
+            self.assertEqual(len(self.gh_server.commits), commits + 1)
+            self.assertEqual(source.get_status()["next_check"], deadline - 60 + 86400)
+
+    def test_qam_close_during_backoff_and_upload(self):
+        _, target = self._backup_pair()
+        target.update_device_config(automatic={
+            "enabled": True, "trigger": "qam", "power_only": False, "notify_success": True,
+        })
+        self.assertTrue(target.config.queue_qam_check())
+        with patch.object(target, "store_opener", return_value=b"[]") as offline:
+            self.assertIn("connection", target.run_due_backup(self.fail))
+            retry = target.get_status()["next_check"]
+            self.assertTrue(target.config.queue_qam_check())
+            self.assertIsNone(target.run_due_backup(self.fail))
+            self.assertEqual(target.get_status()["next_check"], retry)
+            self.assertEqual(offline.call_count, 1)
+        push = target.github.push_device_snapshot
+
+        def close_during_push(**kwargs):
+            (target.paths.all_settings_dir / "SDH-CssLoader/config.json").write_text("changed during upload")
+            self.assertTrue(target.config.queue_qam_check())
+            return push(**kwargs)
+
+        with patch("main.time.time", return_value=retry), patch.object(
+            target.github, "push_device_snapshot", side_effect=close_during_push
+        ):
+            self.assertIn("complete", target.run_due_backup(self.fail))
+        self.assertEqual(target.get_status()["next_check"], 0)
+        self.assertIn("complete", target.run_due_backup(self.fail))
+        self.assertIn(b"changed during upload", self.gh_server.blobs.values())
+        self.assertIsNone(target.get_status()["next_check"])
+
+    def test_external_power_on_battery_charging_docked_and_desktop(self):
+        root = self.tmp_path / "power"
+        self.assertFalse(schedule.external_power(root))
+        root.mkdir()
+        self.assertTrue(schedule.external_power(root))
+        battery = root / "BAT1"
+        battery.mkdir()
+        (battery / "type").write_text("Battery")
+        (battery / "status").write_text("Discharging")
+        self.assertFalse(schedule.external_power(root))
+        (battery / "status").write_text("Charging")
+        self.assertTrue(schedule.external_power(root))
+        (battery / "status").write_text("Not charging")
+        mains = root / "AC"
+        mains.mkdir()
+        (mains / "type").write_text("Mains")
+        (mains / "online").write_text("1")
+        self.assertTrue(schedule.external_power(root))
+        (mains / "online").write_text("0")
+        self.assertFalse(schedule.external_power(root))
+
+    def test_scheduled_unchanged_check_survives_restart_and_respects_exclusions(self):
+        source, _ = self._backup_pair()
+        self.assertTrue(source.push_snapshot(["PowerTools"])["ok"])
+        status = source.update_device_config(automatic={
+            "enabled": True, "power_only": False, "interval_hours": 6, "notify_success": True,
+        })
+        due = status["next_check"]
+        commits = len(self.gh_server.commits)
+        (source.paths.all_settings_dir / "PowerTools/profiles.json").write_text("excluded")
+        with patch("main.time.time", return_value=due - 1):
+            with patch.object(source, "scan_local_plugins") as scan:
+                self.assertIsNone(source.run_due_backup(self.fail))
+                scan.assert_not_called()
+        with patch("main.time.time", return_value=due + 120):
+            self.assertIsNone(source.run_due_backup(self.fail))
+        self.assertEqual(len(self.gh_server.commits), commits)
+        restarted = self._new_service("source", "Galileo")
+        current = restarted.get_status()
+        self.assertEqual(current["last_pushed_at"], status["last_pushed_at"])
+        self.assertEqual(current["next_check"], due + 120 + 6 * 3600)
+        self.assertIn("No changes", current["backup_message"])
+        (source.paths.all_settings_dir / "SDH-CssLoader/config.json").write_text("new settings")
+        with patch("main.time.time", return_value=current["next_check"]):
+            self.assertIn("complete", restarted.run_due_backup(self.fail))
+        self.assertEqual(len(self.gh_server.commits), commits + 1)
+        self.assertIn(b"new settings", self.gh_server.blobs.values())
+        self.assertNotIn(b"excluded", self.gh_server.blobs.values())
+        self.assertEqual(restarted.get_status()["excluded_plugins"], ["PowerTools"])
+
+    def test_scheduled_timestamp_only_changes_and_legacy_configuration(self):
+        source, _ = self._backup_pair()
+        saved = json.loads(source.paths.config_path.read_text())
+        for key in ("automatic", "device_digest", "backup_state"):
+            del saved[key]
+        source.paths.config_path.write_text(json.dumps(saved))
+        self.assertFalse(source.get_status()["automatic"]["enabled"])
+        prefs = {"enabled": True, "power_only": False, "notify_success": True, "interval_hours": 168}
+        status = source.update_device_config(automatic=prefs)
+        due = status["next_check"]
+        self.assertEqual(due, int(datetime.fromisoformat(saved["last_pushed_at"]).timestamp()) + 168 * 3600)
+        commits = len(self.gh_server.commits)
+        with patch("main.time.time", return_value=due), patch("py_modules.scanner.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(due, timezone.utc)
+            self.assertIsNone(source.run_due_backup(self.fail))
+            self.assertEqual(len(self.gh_server.commits), commits)
+            self.assertTrue(source.config.load_config()["device_digest"])
+        status = source.update_device_config(automatic={**prefs, "changes_only": False})
+        due = status["next_check"]
+        with patch("main.time.time", return_value=due), patch("py_modules.scanner.datetime") as clock:
+            clock.now.return_value = datetime.fromtimestamp(due, timezone.utc)
+            self.assertIn("complete", source.run_due_backup(self.fail))
+        self.assertEqual(len(self.gh_server.commits), commits + 1)
+
+    def test_scheduled_scan_rechecks_opt_in_before_upload(self):
+        _, target = self._backup_pair()
+        target.update_device_config(automatic={"enabled": True, "power_only": False})
+        scan = target.scan_local_plugins
+
+        def disable(**kwargs):
+            result = scan(**kwargs)
+            target.update_device_config(automatic={"enabled": False})
+            return result
+
+        with patch.object(target, "scan_local_plugins", side_effect=disable):
+            self.assertIsNone(target.run_due_backup(self.fail))
+        self.assertFalse(target.get_status()["last_pushed_at"])
+        self.assertFalse(target.get_status()["automatic"]["enabled"])
+
+    def test_scheduled_retry_backoff_deduplicates_notices_and_recovers(self):
+        _, service = self._backup_pair()
+        service.update_device_config(automatic={"enabled": True, "power_only": False})
+        with patch.object(service, "store_opener", return_value=b"[]") as offline:
+            with patch("main.time.time", return_value=100000):
+                self.assertIn("connection", service.run_due_backup(self.fail))
+                self.assertIsNone(service.run_due_backup(self.fail))
+                self.assertEqual(offline.call_count, 1)
+                self.assertEqual(service.get_status()["next_check"], 100300)
+            with patch("main.time.time", return_value=100300):
+                self.assertIsNone(service.run_due_backup(self.fail))
+                self.assertEqual(offline.call_count, 2)
+                self.assertEqual(service.get_status()["next_check"], 100900)
+        self.assertIsNone(service.run_due_backup(self.fail))
+        self.assertTrue(service.get_status()["last_pushed_at"])
+        self.assertFalse(service.get_status()["backup_message"])
+
+    def test_scheduled_incomplete_or_conflicting_backup_keeps_vault(self):
+        source, _ = self._backup_pair()
+        status = source.update_device_config(automatic={"enabled": True, "power_only": False})
+        commits = len(self.gh_server.commits)
+        settings = source.paths.all_settings_dir / "SDH-CssLoader"
+        (settings / "bad-link").symlink_to(source.paths.auth_path)
+        with patch("main.time.time", return_value=status["next_check"]):
+            self.assertIn("Incomplete", source.run_due_backup(self.fail))
+        (settings / "bad-link").unlink()
+        manifest = source.paths.plugins_dir / "PowerTools/plugin.json"
+        original = manifest.read_bytes()
+        manifest.unlink()
+        with patch("main.time.time", return_value=source.get_status()["next_check"]):
+            source.run_due_backup(self.fail)
+            self.assertIn("missing", source.get_status()["backup_message"])
+        manifest.write_bytes(original)
+        source.config.save_config({"device_digest": "another-device"})
+        with patch("main.time.time", return_value=source.get_status()["next_check"]):
+            source.run_due_backup(self.fail)
+            self.assertIn("device folder", source.get_status()["backup_message"])
+        self.assertEqual(len(self.gh_server.commits), commits)
+        self.assertEqual(source.get_status()["last_pushed_at"], status["last_pushed_at"])
+
+    def test_scheduled_mutual_exclusion_and_public_vault(self):
+        _, target = self._backup_pair()
+        target.update_device_config(automatic={"enabled": True, "power_only": False})
+        with target._operation_lock:
+            self.assertIsNone(target.run_due_backup(self.fail))
+            self.assertFalse(target.apply_pull(remote_device_id="source", selections=[], trigger_restart=False)["ok"])
+            self.assertFalse(target.undo_last_pull(False)["ok"])
+            self.assertFalse(target.push_snapshot()["ok"])
+        self.assertFalse(target.get_status()["backup_message"])
+        commits = len(self.gh_server.commits)
+        for repo in self.gh_server.repos.values():
+            repo["private"] = False
+        self.assertIn("private", target.run_due_backup(self.fail))
+        self.assertEqual(len(self.gh_server.commits), commits)
+
+    def test_scheduled_heroic_requires_fresh_export_even_with_panel_closed(self):
+        source, _, _, data = self._heroic_pair()
+        prefs = {"enabled": True, "power_only": False, "notify_success": True}
+        status = source.update_device_config(automatic=prefs)
+        commits = len(self.gh_server.commits)
+        with patch("main.time.time", return_value=status["next_check"]):
+            self.assertIn("Heroic", source.run_due_backup(lambda: None))
+        self.assertTrue(source.get_status()["include_heroic"])
+        self.assertEqual(len(self.gh_server.commits), commits)
+        data["matches"]["games"]["gog:1"]["steamAppId"] = 44
+
+        async def scenario():
+            plugin = Plugin()
+            done = asyncio.Event()
+
+            async def emit(event, value):
+                if event == "automatic_heroic":
+                    await plugin.submit_heroic_export("stale", None)
+                    await plugin.submit_heroic_export(value, data)
+                elif event == "automatic_notice":
+                    self.assertIn("complete", value)
+                    done.set()
+
+            with patch.dict(sys.modules, {"decky": SimpleNamespace(emit=emit)}), \
+                    patch("main.DeckySyncService", return_value=source):
+                await plugin._main()
+                try:
+                    await asyncio.wait_for(done.wait(), 3)
+                finally:
+                    await plugin._unload()
+                self.assertTrue(plugin._scheduler.done())
+
+        with patch("main.time.time", return_value=source.get_status()["next_check"]):
+            asyncio.run(scenario())
+        self.assertEqual(len(self.gh_server.commits), commits + 1)
+        self.assertTrue(any(b'"steamAppId":44' in blob for blob in self.gh_server.blobs.values()))
 
     def test_heroic_selective_round_trip_pending_queue_and_undo(self):
         source, target, slug, data = self._heroic_pair()
@@ -785,6 +1077,27 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertTrue(priv_res["ok"])
         self.assertTrue(priv_res["repo"]["private"])
 
+    def test_legacy_testing_catalog_setting_is_ignored_and_removed_on_save(self) -> None:
+        service = self._new_service("deck-a", "Galileo")
+        populate_mock_deck_a(service.paths)
+        self.assertTrue(service.quick_connect_pat("ghp_mock_secret")["ok"])
+        path = service.paths.config_path
+        saved = json.loads(path.read_text())
+        saved.update(store_channel="testing", excluded_plugins=["PowerTools"])
+        path.write_text(json.dumps(saved))
+
+        with patch.object(service, "store_opener", wraps=self.store_opener) as opener:
+            scan = service.scan_local_plugins()
+            self.assertTrue(service.push_snapshot()["ok"])
+        self.assertEqual([call.args[0].full_url for call in opener.call_args_list],
+                         ["https://plugins.deckbrew.xyz/plugins"] * 2)
+        self.assertTrue(all(plugin["store_channel"] == "stable" for plugin in scan["plugins"]))
+        self.assertNotIn("store_channel", service.get_status())
+        updated = json.loads(path.read_text())
+        self.assertNotIn("store_channel", updated)
+        self.assertEqual(updated["excluded_plugins"], ["PowerTools"])
+        self.assertEqual(updated["device_id"], saved["device_id"])
+
     def test_scanner_skips_self_and_packager_enforces_blob_limit(self) -> None:
         svc = self._new_service("deck-a", "Galileo")
         populate_mock_deck_a(svc.paths)
@@ -995,6 +1308,222 @@ class DeckySyncTestSuite(unittest.TestCase):
             self.assertFalse(source.push_snapshot()["ok"])
         devices = source.list_remote_devices()["devices"]
         self.assertEqual(devices[0]["plugin_count"], 3)
+
+    def test_battery_tracker_warns_across_models_even_for_old_backups(self):
+        source, target = self._backup_pair()
+        source.config.hardware_product = "ROG Ally"
+        folder = "decky-battery-tracker"
+        plugin = source.paths.plugins_dir / folder
+        plugin.mkdir()
+        (plugin / "plugin.json").write_text('{"name": "Battery Tracker"}')
+        settings = source.paths.all_settings_dir / folder
+        settings.mkdir()
+        (settings / "config.json").write_text('{"limit": 80}')
+        self.assertTrue(source.push_snapshot()["ok"])
+        snapshot = target.github.fetch_remote_device_snapshot(
+            token="ghp_mock_secret", owner="testdeckuser", repo="decky-sync-vault",
+            branch="main", remote_device_id="source")
+        battery = next(p for p in snapshot["plugins"] if p["folder_name"] == folder)
+        self.assertTrue(battery["hardware_sensitive"])
+        battery["hardware_sensitive"] = False  # Older versions didn't recognize this plugin.
+        with patch.object(target.github, "fetch_remote_device_snapshot", return_value=snapshot):
+            def preview():
+                return next(p for p in target.compute_diff("source")["items"] if p["folder_name"] == folder)
+
+            item = preview()
+            self.assertEqual(item["status"], "missing_locally")
+            self.assertTrue(item["hardware_warning"])
+            self.assertTrue(item["can_install"])
+            self.assertTrue(item["has_remote_settings"])
+            self.assertFalse(item["default_install_plugin"])
+            self.assertFalse(item["default_import_settings"])
+            target.config.hardware_product = "ROG Ally"
+            item = preview()
+            self.assertFalse(item["hardware_warning"])
+            self.assertTrue(item["default_install_plugin"])
+            self.assertTrue(item["default_import_settings"])
+
+    def test_settings_summary_is_lazy_read_only_and_omits_json_and_text(self):
+        source, target = self._backup_pair()
+        folder = "SDH-CssLoader"
+        remote = source.paths.all_settings_dir / folder
+        local = target.paths.all_settings_dir / folder
+        (local / "config.json").write_text('{"theme":"Light","apiKey":"local-private"}')
+        (remote / "config.json").write_text(json.dumps({
+            "theme": "Dark", "apiKey": "remote-private",
+            "auth": {"data": ["hidden-value"]}, "server": "https://user:pass@host",
+        }))
+        (remote / "extra").mkdir()
+        (remote / "extra/new.ini").write_text("volume=9\npassword=remote-private\ncolor=green")
+        (local / "old.txt").write_text("volume=2\nAuthorization: Bearer local-private")
+        self.assertTrue(source.push_snapshot()["ok"])
+
+        with patch.object(target.github, "get_blob_bytes", wraps=target.github.get_blob_bytes) as reads:
+            diff = target.compute_diff("source")
+            self.assertEqual(reads.call_count, 4)
+            item = next(p for p in diff["items"] if p["folder_name"] == folder)
+            self.assertEqual(item["settings_diff"]["added"], ["extra/new.ini"])
+            self.assertEqual(item["settings_diff"]["removed"], ["old.txt"])
+            self.assertEqual(item["settings_diff"]["modified"], ["config.json"])
+            for private in ("local-private", "remote-private", "hidden-value", "user:pass", "Light", "Dark", "volume="):
+                self.assertNotIn(private, json.dumps(diff))
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        self.assertFalse((local / "extra").exists())
+        self.assertIn("Light", (local / "config.json").read_text())
+
+    def test_import_wizard_has_no_settings_content_endpoint(self):
+        self.assertFalse(hasattr(Plugin, "preview_settings_diff"))
+        self.assertFalse(hasattr(DeckySyncService, "preview_settings_diff"))
+
+    def test_settings_summary_detects_secret_changes_without_exposing_values(self):
+        source, target = self._backup_pair()
+        folder = "SDH-CssLoader"
+        remote = source.paths.all_settings_dir / folder
+        local = target.paths.all_settings_dir / folder
+        (local / "config.json").write_text('{"fields":[{"access_token":"original-value"}]}')
+        (remote / "config.json").write_text('{"fields":[{"access_token":"replacement-value"}]}')
+        (remote / "more.yaml").write_text("password: |\n  confidential\n  continued\n")
+        (remote / "options.ini").write_text("pin = 1234\napi-key = abcdef\nvolume = 42")
+        self.assertTrue(source.push_snapshot()["ok"])
+        diff = target.compute_diff("source")
+        self.assertTrue(diff["ok"])
+        item = next(p for p in diff["items"] if p["folder_name"] == folder)
+        self.assertEqual(item["settings_diff"]["modified"], ["config.json"])
+        self.assertEqual(item["settings_diff"]["added"], ["more.yaml", "options.ini"])
+        for value in ("original-value", "replacement-value", "confidential", "continued", "1234", "abcdef"):
+            self.assertNotIn(value, json.dumps(diff))
+
+    def test_settings_summary_skips_contents_and_respects_incomplete_snapshot(self):
+        source, target = self._backup_pair()
+        folder = "SDH-CssLoader"
+        remote = source.paths.all_settings_dir / folder
+        (remote / "binary.db").write_bytes(b"\0\xff")
+        (remote / "huge.txt").write_bytes(b"x" * (128 * 1024 + 1))
+        (remote / "auth.json").write_text('{"value":"private"}')
+        (remote / "bad.json").write_text('{"accessToken":"private"')
+        (remote / "secret-link").symlink_to("absent")
+        (target.paths.all_settings_dir / folder / "old.ini").write_text("keep me")
+        self.assertTrue(source.push_snapshot()["ok"])
+        with patch.object(target.github, "get_blob_bytes", wraps=target.github.get_blob_bytes) as reads:
+            diff = target.compute_diff("source")
+            self.assertEqual(reads.call_count, 4)  # Device and plugin manifests only.
+        item = next(p for p in diff["items"] if p["folder_name"] == folder)
+        self.assertEqual(item["settings_diff"]["removed"], [])
+        self.assertEqual(item["settings_diff"]["added"], ["auth.json", "bad.json", "binary.db", "huge.txt"])
+        self.assertNotIn("private", json.dumps(item))
+
+    def test_decky_can_load_plugin_without_registering_main_in_sys_modules(self):
+        spec = importlib.util.spec_from_file_location("decky_dynamic_main", ROOT / "main.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(callable(module.Plugin().list_backup_history))
+
+    def test_history_only_lists_device_versions_and_paginates_across_new_uploads(self):
+        source, target = self._backup_pair()
+        self.assertEqual(target.list_backup_history()["versions"], [])
+        versions = [source.list_backup_history()["versions"][0]["revision"]]
+        config = source.paths.all_settings_dir / "SDH-CssLoader/config.json"
+        for i in range(7):
+            config.write_text(json.dumps({"index": i}))
+            versions.append(source.push_snapshot()["commit_sha"])
+            if i == 2:
+                other = target.push_snapshot()["commit_sha"]
+        with patch.object(source.github, "get_recursive_tree", side_effect=AssertionError), \
+                patch.object(source.github, "get_blob_bytes", side_effect=AssertionError):
+            first = source.list_backup_history()
+        self.assertTrue(first["next_cursor"])
+        self.assertEqual(set(first["versions"][0]), {"revision", "date"})
+        self.assertFalse(source.list_backup_history(other)["ok"])
+        config.write_text('{"index": 8}')
+        self.assertTrue(source.push_snapshot()["ok"])
+        second = source.list_backup_history(first["next_cursor"])
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual([v["revision"] for v in first["versions"] + second["versions"]], versions[::-1])
+        self.assertTrue(source.compute_diff("source", revision=versions[0])["ok"])
+        self.assertTrue(source.compute_diff("source", revision=versions[-1])["ok"])
+        self.assertFalse(source.compute_diff("source", revision=other)["ok"])
+        self.assertFalse(source.compute_diff("target", revision=versions[0])["ok"])
+
+    def test_history_restore_pins_reviewed_version_and_supports_offline_undo(self):
+        source, _ = self._backup_pair()
+        plugin = Plugin()
+        plugin._service = source
+        settings = source.paths.all_settings_dir / "SDH-CssLoader/config.json"
+        original = settings.read_bytes()
+        untouched = source.paths.all_settings_dir / "PowerTools/profiles.json"
+        package = source.paths.plugins_dir / "Custom-Sideload-Tool/package.json"
+        old_package = package.read_bytes()
+        package.write_text('{"name":"custom-sideload-tool","version":"1.0.0"}')
+        new_package = package.read_bytes()
+        settings.write_text('{"theme":"new"}')
+        untouched.write_text('{"tdp_limit":10}')
+        self.assertTrue(source.push_snapshot()["ok"])
+
+        async def restore():
+            history = await plugin.list_backup_history()
+            revision = history["versions"][1]["revision"]
+            diff = await plugin.compute_diff("source", None, revision)
+            items = {item["folder_name"]: item for item in diff["items"]}
+            self.assertEqual(items["SDH-CssLoader"]["status"], "settings_differ")
+            self.assertEqual(items["Custom-Sideload-Tool"]["remote_version"], "0.9.1")
+            settings.write_text('{"theme":"newest"}')
+            head = source.push_snapshot()["commit_sha"]
+            started = await plugin.start_pull("source", [
+                {"folder_name": "SDH-CssLoader", "import_settings": True},
+                {"folder_name": "Custom-Sideload-Tool", "install_plugin": True},
+            ], False, revision)
+            self.assertTrue(started["ok"])
+            result = await plugin._pull_task
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["receipt"]["source_revision"], revision)
+            self.assertEqual(self.gh_server.refs["testdeckuser/decky-sync-vault:main"]["sha"], head)
+
+        asyncio.run(restore())
+        self.assertEqual(settings.read_bytes(), original)
+        self.assertEqual(package.read_bytes(), old_package)
+        self.assertEqual(untouched.read_text(), '{"tdp_limit":10}')
+        with patch.object(source.github, "_transport", side_effect=AssertionError):
+            self.assertTrue(source.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertEqual(settings.read_text(), '{"theme":"newest"}')
+        self.assertEqual(package.read_bytes(), new_package)
+
+    def test_history_requires_matching_private_vault_device_and_preview(self):
+        source, _ = self._backup_pair()
+        config = source.paths.all_settings_dir / "SDH-CssLoader/config.json"
+        config.write_text('{"theme":"local"}')
+        latest = source.push_snapshot()["commit_sha"]
+        revision = source.list_backup_history()["versions"][1]["revision"]
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        self.assertFalse(source.apply_pull(**options, revision=revision)["ok"])
+        self.assertTrue(source.compute_diff("source", revision=revision)["ok"])
+        self.assertFalse(source.apply_pull(**options, revision=latest)["ok"])
+        self.assertFalse(source.apply_pull(**options, require_preview=True)["ok"])
+        source.update_device_config(device_id="different")
+        self.assertFalse(source.apply_pull(**options, revision=revision)["ok"])
+        source.update_device_config(device_id="source")
+        self.gh_server.repos["testdeckuser/decky-sync-vault"]["private"] = False
+        self.assertIn("PUBLIC", source.apply_pull(**options, revision=revision)["error"])
+        self.assertIn("PUBLIC", source.compute_diff("source", revision=revision)["error"])
+        self.assertIn("PUBLIC", source.list_backup_history()["error"])
+        self.assertTrue(source.setup_repository(repo_name="other-vault")["ok"])
+        self.assertFalse(source.compute_diff("source", revision=revision)["ok"])
+        self.assertFalse(source.apply_pull(**options, revision=revision)["ok"])
+        self.assertEqual(config.read_text(), '{"theme":"local"}')
+        self.assertFalse(source.paths.rollback_archive_path.exists())
+
+    def test_history_rejects_malformed_versions_and_missing_snapshots(self):
+        source, _ = self._backup_pair()
+        row = {"sha": "a" * 40, "commit": {"tree": {"sha": "../bad"}, "committer": {"date": ""}}}
+        with patch.object(source.github, "_api", side_effect=[{"private": True}, [row]]):
+            self.assertFalse(source.list_backup_history()["ok"])
+        revision = source.list_backup_history()["versions"][0]["revision"]
+        self.gh_server.trees[self.gh_server.commits[revision]["tree"]["sha"]] = []
+        self.assertFalse(source.compute_diff("source", revision=revision)["ok"])
+        source.logout()
+        self.assertTrue(source.save_pat_auth("ghp_mock_secret")["ok"])
+        with patch.object(source.github, "fetch_remote_device_snapshot", side_effect=AssertionError):
+            self.assertFalse(source.compute_diff("source", revision=revision)["ok"])
 
     def test_preview_defers_settings_downloads_and_checks_selected_bytes(self) -> None:
         source, target = self._backup_pair()

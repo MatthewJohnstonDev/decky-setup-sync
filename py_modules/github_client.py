@@ -3,12 +3,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
 from . import portable
+from .schedule import BackupDeferred
 from .config import VAULT_SCHEMA_VERSION, build_ssl_context
 
 
@@ -51,6 +53,10 @@ def _default_transport(
         return exc.code, exc.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise GitHubError(f"Network error contacting GitHub: {exc}") from exc
+
+
+def device_digest(blobs: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(blobs, sort_keys=True).encode()).hexdigest()
 
 
 def compute_git_blob_sha1(data: bytes) -> str:
@@ -423,6 +429,7 @@ class GitHubClient:
         desired_files: dict[str, bytes],
         commit_message: str,
         uploaded: dict[str, str] | None = None,
+        device_hashes: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         # The caller retains these immutable blobs across retries of the same snapshot.
         if uploaded is None:
@@ -432,7 +439,7 @@ class GitHubClient:
             for path in sorted(existing_blobs.keys() - desired_files.keys())
         ]
         for rel_path, content in sorted(desired_files.items()):
-            local_git_sha = compute_git_blob_sha1(content)
+            local_git_sha = (device_hashes or {}).get(rel_path) or compute_git_blob_sha1(content)
             prev = existing_blobs.get(rel_path)
             if prev == local_git_sha:
                 continue
@@ -505,16 +512,31 @@ class GitHubClient:
         snapshot_files: dict[str, bytes],
         vault_file: bytes | None = None,
         commit_message: str = "",
+        previous_backup: str | None = None,
+        previous_digest: str = "",
+        changes_only: bool = False,
+        check_local_first: bool = False,
     ) -> dict[str, Any]:
         """Atomically replace devices/<device_id>/ in a single Git commit."""
+        device_prefix = f"devices/{device_id}/"
+        if any(not path.startswith(device_prefix) for path in snapshot_files):
+            raise GitHubError("Snapshot contains files outside this device's folder.")
+
+        path = device_prefix + "device.json"
+        hashes = {key: compute_git_blob_sha1(data) for key, data in snapshot_files.items()}
+        if check_local_first and changes_only and previous_digest and previous_backup:
+            # Avoid GitHub requests on routine QAM closes. Compare with the exact bytes of
+            # the last upload, substituting its timestamp into the freshly built manifest.
+            manifest = json.loads(snapshot_files[path])
+            manifest["last_pushed_at"] = previous_backup
+            prior = (json.dumps(manifest, indent=2) + "\n").encode()
+            if device_digest({**hashes, path: compute_git_blob_sha1(prior)}) == previous_digest:
+                return {"unchanged": True, "device_digest": previous_digest}
+
         self.assert_private_repo(token, owner, repo)
         head_commit_sha, base_tree, existing_tree = self._ensure_initialized_head(
             token, owner, repo, branch, vault_file
         )
-
-        device_prefix = f"devices/{device_id}/"
-        if any(not path.startswith(device_prefix) for path in snapshot_files):
-            raise GitHubError("Snapshot contains files outside this device's folder.")
 
         def device_blobs(tree: list[dict[str, Any]]) -> dict[str, str]:
             # Only this device's files may be pruned. Inherit other folders from base_tree.
@@ -527,6 +549,27 @@ class GitHubClient:
             return next((i["sha"] for i in tree if i["path"] == "vault.json"), None)
 
         original = device_blobs(existing_tree)
+        if previous_backup is not None and original:
+            # A background retry must not overwrite another device using the same folder.
+            if (not previous_backup or path not in original
+                    or (previous_digest and device_digest(original) != previous_digest)):
+                raise BackupDeferred("Check this device folder and make a manual backup first.")
+            missing = original.keys() - snapshot_files.keys()
+            if any(key.endswith("/meta.json") and key.count("/") == 4 for key in missing):
+                raise BackupDeferred("A plugin is missing. Confirm removals with a manual backup.")
+
+            def settings_owners(files: dict[str, str]) -> set[str]:
+                return {key.split("/settings/", 1)[0] for key in files if "/settings/" in key}
+
+            if settings_owners(original) - settings_owners(hashes):
+                raise BackupDeferred("A plugin’s settings are missing. Review them and back up manually.")
+            old = json.loads(self.get_blob_bytes(token, owner, repo, original[path]))
+            if not isinstance(old, dict) or old.pop("last_pushed_at", None) != previous_backup:
+                raise BackupDeferred("Device folder changed elsewhere. Check the folder ID before backing up manually.")
+            current = json.loads(snapshot_files[path])
+            current.pop("last_pushed_at")
+            if changes_only and old == current and original == {**hashes, path: original[path]}:
+                return {"unchanged": True, "device_digest": device_digest(original)}
         original_marker = current_marker = marker(existing_tree)
         desired_files = dict(snapshot_files)
         if vault_file is not None:
@@ -549,6 +592,7 @@ class GitHubClient:
                     desired_files=desired_files,
                     commit_message=commit_message or f"Sync snapshot from {device_id}",
                     uploaded=uploaded,
+                    device_hashes=hashes,
                 )
                 break
             except _NotFastForward:
@@ -561,9 +605,7 @@ class GitHubClient:
                     raise GitHubError("The vault branch disappeared during backup. Check your vault settings.")
                 existing_tree = self.get_recursive_tree(token, owner, repo, base_tree)
                 existing_blobs = device_blobs(existing_tree)
-                if existing_blobs != original and existing_blobs != {
-                    path: compute_git_blob_sha1(data) for path, data in snapshot_files.items()
-                }:
+                if existing_blobs != original and existing_blobs != hashes:
                     raise GitHubError(
                         "Another backup changed this device's folder. Its changes were kept. "
                         "Check that each device has a different Device Folder ID before trying again."
@@ -571,6 +613,7 @@ class GitHubClient:
                 current_marker = marker(existing_tree)
                 if vault_file is not None and current_marker not in (original_marker, compute_git_blob_sha1(vault_file)):
                     raise GitHubError("The vault metadata changed during backup. Please try again.")
+        res["device_digest"] = device_digest(hashes)
         res["total_device_files"] = len(snapshot_files)
         return res
 
@@ -723,6 +766,36 @@ class GitHubClient:
         devices.sort(key=lambda d: str(d.get("last_pushed_at", "")), reverse=True)
         return devices
 
+    def list_device_versions(
+        self, *, token: str, owner: str, repo: str, ref: str, device_id: str, limit: int,
+    ) -> list[dict[str, str]]:
+        self.assert_private_repo(token, owner, repo)
+        query = urllib.parse.urlencode({
+            "sha": ref, "path": f"devices/{device_id}", "per_page": limit,
+        })
+        try:
+            rows = self._api("GET", f"/repos/{owner}/{repo}/commits?{query}", token=token)
+        except GitHubError as exc:
+            if exc.status_code == 409:  # GitHub returns a conflict for an empty repository.
+                return []
+            raise
+        if not isinstance(rows, list):
+            raise GitHubError("Invalid backup history from GitHub.")
+        versions = []
+        for row in rows:
+            try:
+                revision = row["sha"]
+                tree = row["commit"]["tree"]["sha"]
+                date = row["commit"]["committer"]["date"]
+            except (KeyError, TypeError) as exc:
+                raise GitHubError("Incomplete backup history from GitHub.") from exc
+            if not (isinstance(date, str) and all(
+                isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in (revision, tree)
+            )):
+                raise GitHubError("Invalid backup version from GitHub.")
+            versions.append({"revision": revision, "tree": tree, "date": date})
+        return versions
+
     def fetch_remote_device_snapshot(
         self,
         *,
@@ -731,9 +804,11 @@ class GitHubClient:
         repo: str,
         branch: str,
         remote_device_id: str,
+        root_tree_sha: str | None = None,
     ) -> dict[str, Any]:
         self.assert_private_repo(token, owner, repo)
-        _, root_tree_sha = self.get_branch_head(token, owner, repo, branch)
+        if root_tree_sha is None:
+            _, root_tree_sha = self.get_branch_head(token, owner, repo, branch)
         if not root_tree_sha:
             raise GitHubError(f"Repository {owner}/{repo} has no commits yet.")
 

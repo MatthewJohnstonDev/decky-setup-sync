@@ -17,6 +17,7 @@ import {
 import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
 import type { DeviceDiffResponse, DiffItem, HeroicChoice, PullProgress, PullSelection } from "../types";
 import {
+  backupVersionLabel,
   buildDefaultSelections,
   DIFF_GROUP_ORDER,
   HEROIC_LABELS,
@@ -32,7 +33,8 @@ import { InlineSpinner } from "./InlineSpinner";
 type WizardStep = "select" | "review" | "apply";
 
 export const PullWizardPage: React.FC = () => {
-  const remoteDeviceId = pullWizardState.selectedRemoteDeviceId;
+  const [{ selectedRemoteDeviceId: remoteDeviceId, backup }] = useState(() => ({ ...pullWizardState }));
+  const operation = backup ? "Restore" : "Import";
 
   const [step, setStep] = useState<WizardStep>("select");
   const [loading, setLoading] = useState<boolean>(true);
@@ -51,7 +53,7 @@ export const PullWizardPage: React.FC = () => {
     setLoading(true);
     setError("");
     try {
-      const res = await computeDiff(remoteDeviceId);
+      const res = await computeDiff(remoteDeviceId, backup?.revision);
       if (!res.ok || !res.items) {
         setError(res.error || "Failed to load device comparison.");
         return;
@@ -63,7 +65,7 @@ export const PullWizardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [remoteDeviceId]);
+  }, [remoteDeviceId, backup]);
 
   useEffect(() => {
     loadDiff();
@@ -149,9 +151,9 @@ export const PullWizardPage: React.FC = () => {
     setError("");
     setStep("apply");
     try {
-      const res = await startPull(remoteDeviceId, chosen, true);
+      const res = await startPull(remoteDeviceId, chosen, true, backup?.revision);
       if (!res.ok) {
-        throw new Error(res.error || "Failed to start import job.");
+        throw new Error(res.error || `Failed to start ${operation.toLowerCase()}.`);
       }
     } catch (err) {
       setError(String(err));
@@ -167,12 +169,13 @@ export const PullWizardPage: React.FC = () => {
       uninstall_local: false,
     };
     const badgeColor = getStatusColor(item.status);
+    const version = `${backup ? "Backup" : "Remote"} v${item.remote_version}`;
     const versionText =
       item.status === "missing_locally"
-        ? `Remote v${item.remote_version}`
+        ? version
         : item.status === "local_only"
         ? `Local v${item.local_version}`
-        : `Local v${item.local_version} → Remote v${item.remote_version}`;
+        : `Local v${item.local_version} → ${version}`;
 
     return (
       <div
@@ -227,7 +230,9 @@ export const PullWizardPage: React.FC = () => {
         {!item.can_install && item.status !== "local_only" && (
           <div style={{ color: "#fde68a", fontSize: "12px", marginBottom: "8px" }}>
             {item.source_type === "store"
-              ? "Install unavailable. Back up the source device again to refresh the Store link and checksum."
+              ? backup
+                ? "This version has no verified Store download. You can still restore available settings."
+                : "Install unavailable. Back up the source device again to refresh the Store link and checksum."
               : "This backup has no plugin ZIP. Install the plugin manually."}
           </div>
         )}
@@ -280,7 +285,7 @@ export const PullWizardPage: React.FC = () => {
                   controlled
                   checked={sel.import_settings}
                   disabled={!item.has_remote_settings}
-                  label="Import Settings"
+                  label={backup ? "Restore Settings" : "Import Settings"}
                   onChange={(checked) =>
                     updateSelection(item.folder_name, { import_settings: checked })
                   }
@@ -371,9 +376,13 @@ export const PullWizardPage: React.FC = () => {
           <FaCloudDownloadAlt color="#66c0f4" size={22} />
           <div>
             <div style={{ fontSize: "22px", fontWeight: 800 }}>
-              Decky Sync — Import Wizard
+              Decky Sync — {operation} Wizard
             </div>
-            {diff?.remote_device && diff?.local_device && (
+            {backup ? (
+              <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
+                This device · {backupVersionLabel(backup)}
+              </div>
+            ) : diff?.remote_device && diff?.local_device && (
               <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
                 From <strong>{diff.remote_device.display_name}</strong> (
                 {diff.remote_device.hardware_product} ·{" "}
@@ -414,7 +423,7 @@ export const PullWizardPage: React.FC = () => {
             marginBottom: "14px",
           }}
         >
-          <div style={{ fontWeight: 700, marginBottom: "6px" }}>Import Error</div>
+          <div style={{ fontWeight: 700, marginBottom: "6px" }}>{operation} Error</div>
           <div style={{ fontSize: "13px" }}>{error}</div>
         </div>
       )}
@@ -438,7 +447,7 @@ export const PullWizardPage: React.FC = () => {
               <FaExclamationTriangle color="#fbbf24" />
               <span>
                 Hardware differs ({diff.remote_device?.hardware_product} vs{" "}
-                {diff.local_device?.hardware_product}). TDP / undervolt plugins are
+                {diff.local_device?.hardware_product}). Hardware-sensitive plugins are
                 unchecked by default for safety.
               </span>
             </div>
@@ -535,8 +544,14 @@ export const PullWizardPage: React.FC = () => {
           }}
         >
           <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "8px" }}>
-            Review Import Plan
+            Review {operation} Plan
           </div>
+          {backup && (
+            <p style={{ fontSize: "14px" }}>
+              Restore locally from <strong>{backupVersionLabel(backup)}</strong>. Your vault history
+              stays intact. Use Undo Last Import or Restore to recover the previous local files.
+            </p>
+          )}
           <div style={{ fontSize: "14px", color: "#c6d4df", marginBottom: "14px" }}>
             {planSummary.summaryText}
           </div>
@@ -612,7 +627,7 @@ export const PullWizardPage: React.FC = () => {
               ← Back to Selection
             </DialogButton>
             <DialogButton onClick={handleConfirmApply} style={{ flex: 2 }}>
-              Apply &amp; Restart Decky Loader
+              {backup ? "Restore" : "Apply"} &amp; Restart Decky Loader
             </DialogButton>
           </Focusable>
         </div>
@@ -628,7 +643,7 @@ export const PullWizardPage: React.FC = () => {
           }}
         >
           <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "12px" }}>
-            Applying Import Plan
+            Applying {operation} Plan
           </div>
           <ProgressBarWithInfo
             nProgress={progress?.percent ?? 0}
@@ -649,12 +664,12 @@ export const PullWizardPage: React.FC = () => {
               <FaCheckCircle />{" "}
               {progress.restart_scheduled
                 ? "Decky Loader is restarting now. You will see a confirmation toast shortly."
-                : "Import complete. Restart Decky Loader manually."}
+                : `${operation} complete. Restart Decky Loader manually.`}
             </div>
           )}
           {progress?.status === "failed" && (
             <div style={{ marginTop: "14px", color: "#fca5a5", fontSize: "13px" }}>
-              Import failed. {progress.error}
+              {operation} failed. {progress.error}
               <div style={{ marginTop: "10px" }}>
                 <DialogButton onClick={() => setStep("review")}>
                   Back to Review

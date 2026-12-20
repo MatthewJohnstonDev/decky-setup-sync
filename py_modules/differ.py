@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .portable import choices
-from .config import valid_store_artifact
+from .config import hardware_sensitive, valid_store_artifact
 
 
 def _compute_settings_file_diff(
@@ -64,8 +64,12 @@ def compute_device_diff(
     for folder_name in sorted(remote_by_folder.keys(), key=str.lower):
         remote = remote_by_folder[folder_name]
         local = local_by_folder.get(folder_name)
-        hardware_sensitive = bool(remote.get("hardware_sensitive") or (local and local.get("hardware_sensitive")))
-        block_default = hardware_sensitive and hw_mismatch
+        # Recheck old vault entries against today's rules, even for a missing local plugin.
+        sensitive = bool(
+            remote.get("hardware_sensitive") or (local and local.get("hardware_sensitive"))
+            or hardware_sensitive(folder_name, remote.get("package_name", ""), remote.get("display_name", ""))
+        )
+        block_default = sensitive and hw_mismatch
 
         settings_diff = _compute_settings_file_diff(
             local.get("settings_hashes", {}) if local else {},
@@ -117,7 +121,7 @@ def compute_device_diff(
                 "status": status,
                 "source_type": remote.get("source_type") or "sideloaded",
                 "requires_root": bool(remote.get("requires_root", False)),
-                "hardware_sensitive": hardware_sensitive,
+                "hardware_sensitive": sensitive,
                 "hardware_warning": block_default,
                 "can_install": can_install,
                 "local_version": local.get("version") if local else None,

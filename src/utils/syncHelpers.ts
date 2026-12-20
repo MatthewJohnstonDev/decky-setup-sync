@@ -1,4 +1,4 @@
-import type { DeviceManifest, DiffItem, DiffStatus, HeroicChoice, PullSelection } from "../types";
+import type { BackupVersion, DeviceManifest, DiffItem, DiffStatus, HeroicChoice, PluginStatus, PullSelection } from "../types";
 
 export const HEROIC_LABELS: Record<HeroicChoice, string> = {
   manual: "Manual Steam matches",
@@ -43,6 +43,28 @@ export function formatRelativeTime(isoTimestamp: string, nowMs: number = Date.no
     return `${diffDays}d ago`;
   }
   return new Date(parsed).toISOString().slice(0, 10);
+}
+
+export function backupVersionLabel({ date, revision }: BackupVersion): string {
+  const timestamp = new Date(date);
+  const label = Number.isNaN(timestamp.getTime()) ? "Unknown date" : timestamp.toLocaleString();
+  return `${label} · ${revision.slice(0, 8)}`;
+}
+
+export function automaticBackupLabel(
+  status: Pick<PluginStatus, "automatic" | "next_check" | "backup_message">,
+  nowMs = Date.now()
+): string {
+  if (!status.automatic.enabled) return "Off";
+  if (status.next_check === null) {
+    return [status.backup_message, "Next check when Quick Access closes"].filter(Boolean).join(" ");
+  }
+  const minutes = Math.ceil((status.next_check * 1000 - nowMs) / 60000);
+  if (minutes <= 0) return status.backup_message || "Backup pending";
+  const hours = Math.floor(minutes / 60);
+  const time = [hours && `${hours}h`, minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(" ");
+  const next = status.automatic.trigger === "both" ? `On Quick Access close or in ${time}` : `Next check in ${time}`;
+  return [status.backup_message, next].filter(Boolean).join(" ");
 }
 
 export function remoteDeviceLabel(device: DeviceManifest, devices: DeviceManifest[]): string {

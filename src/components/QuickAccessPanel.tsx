@@ -9,7 +9,6 @@ import {
   PanelSection,
   PanelSectionRow,
   TextField,
-  ToggleField,
   showModal,
 } from "@decky/ui";
 import {
@@ -17,6 +16,7 @@ import {
   FaCloudUploadAlt,
   FaEdit,
   FaGithub,
+  FaHistory,
   FaLock,
   FaSignOutAlt,
   FaSync,
@@ -34,12 +34,15 @@ import {
   updateDeviceConfig,
 } from "../api";
 import type {
+  BackupVersion,
   DeviceManifest,
   PluginStatus,
   PushWarning,
 } from "../types";
-import { formatRelativeTime, remoteDeviceLabel } from "../utils/syncHelpers";
+import { automaticBackupLabel, formatRelativeTime, remoteDeviceLabel } from "../utils/syncHelpers";
+import { AutomaticBackupModal } from "./AutomaticBackupModal";
 import { AuthModal } from "./AuthModal";
+import { BackupHistoryModal } from "./BackupHistoryModal";
 import { InlineSpinner } from "./InlineSpinner";
 import { PushOptionsModal } from "./PushOptionsModal";
 
@@ -105,7 +108,7 @@ const RenameDeviceModal: React.FC<RenameDeviceModalProps> = ({
   );
 };
 
-export const QuickAccessPanel: React.FC = () => {
+export const QuickAccessPanel: React.FC<{ onStatus: (status: PluginStatus) => void }> = ({ onStatus }) => {
   const [status, setStatus] = useState<PluginStatus | null>(null);
   const [remoteDevices, setRemoteDevices] = useState<DeviceManifest[]>([]);
   const [selectedRemoteId, setSelectedRemoteId] = useState<string>("");
@@ -150,6 +153,23 @@ export const QuickAccessPanel: React.FC = () => {
     refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    if (status) onStatus(status);
+  }, [status, onStatus]);
+
+  // Refresh only local status. Polling the remote device list would also contact GitHub.
+  useEffect(() => {
+    if (!status?.automatic.enabled) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      getStatus().then((next) => { if (active) setStatus(next); }).catch(() => {});
+    }, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [status?.automatic.enabled]);
+
   const openAuthModal = () => {
     if (!status) return;
     showModal(
@@ -163,8 +183,9 @@ export const QuickAccessPanel: React.FC = () => {
     );
   };
 
-  const openWizardFor = (sourceId: string) => {
+  const openWizardFor = (sourceId: string, backup?: BackupVersion) => {
     pullWizardState.selectedRemoteDeviceId = sourceId;
+    pullWizardState.backup = backup;
     // Navigate first: closing the menu first can hide the overlay in desktop Big Picture.
     Navigation.Navigate(PULL_WIZARD_ROUTE);
     Navigation.CloseSideMenus();
@@ -217,7 +238,7 @@ export const QuickAccessPanel: React.FC = () => {
   const handleUndoImport = () => {
     showModal(
       <ConfirmModal
-        strTitle="Restore Pre-Import Backup?"
+        strTitle="Undo Last Import or Restore?"
         strDescription="Restores overwritten plugins and settings from your offline local-rollback.tar.gz archive and restarts Decky Loader. Already applied Heroic matches and Steam collections stay in place."
         strOKButtonText="Restore & Restart"
         strCancelButtonText="Cancel"
@@ -347,7 +368,7 @@ export const QuickAccessPanel: React.FC = () => {
               >
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                   <FaCloudUploadAlt />{" "}
-                  {backingUp ? "Backing up..." : "Backup Configuration"}
+                  {backingUp ? "Backing up..." : "Back Up Now"}
                 </div>
               </ButtonItem>
             </PanelSectionRow>
@@ -359,6 +380,34 @@ export const QuickAccessPanel: React.FC = () => {
                 onClick={handleOpenDeviceBackupOptions}
               >
                 Choose Plugins to Backup...
+              </ButtonItem>
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                description={automaticBackupLabel(status)}
+                onClick={() => showModal(
+                  <AutomaticBackupModal status={status} onSaved={setStatus} />
+                )}
+              >
+                Automatic Backups{status.automatic.enabled ? " · On" : ""}
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                description="Review and restore a backup from this device."
+                onClick={() => showModal(
+                  <BackupHistoryModal
+                    deviceName={status.display_name}
+                    onSelect={(backup) => openWizardFor(status.device_id, backup)}
+                  />
+                )}
+              >
+                <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  <FaHistory /> Backup History
+                </div>
               </ButtonItem>
             </PanelSectionRow>
           </PanelSection>
@@ -424,25 +473,11 @@ export const QuickAccessPanel: React.FC = () => {
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={handleUndoImport}>
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                <FaUndo /> Undo Last Import (Offline Rollback)
+                <FaUndo /> Undo Last Import or Restore
               </div>
             </ButtonItem>
           </PanelSectionRow>
         )}
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Use Testing Store Catalog"
-            description="Match plugins against testing.deckbrew.xyz instead of stable."
-            checked={status.store_channel === "testing"}
-            onChange={async (checked) => {
-              const next = await updateDeviceConfig({
-                store_channel: checked ? "testing" : "stable",
-              });
-              setStatus(next);
-            }}
-          />
-        </PanelSectionRow>
 
         <PanelSectionRow>
           <ButtonItem

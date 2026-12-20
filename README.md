@@ -12,13 +12,14 @@ A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your ins
 ## Features
 
 - **Per-Device Isolation (`devices/<device-id>/`)**: Each device writes only to its own subfolder inside your private GitHub vault (`decky-sync-vault`), avoiding background sync conflicts.
+- **Automatic Backups**: Opt each device into scheduled uploads or checks when Quick Access closes, with power, change detection and notification preferences. Imports stay manual.
 - **Smart Hybrid Packaging**:
-  - **Store Plugins**: Matched against the official Decky Store API (`plugins.deckbrew.xyz` / `testing.deckbrew.xyz`) and stored as lightweight `meta.json` references with version, download URL, and SHA-256 hash.
+  - **Store Plugins**: Matched against the stable Decky Store catalog (`plugins.deckbrew.xyz`) and stored as lightweight `meta.json` references with version, download URL, and SHA-256 hash.
   - **Sideloaded / Custom Plugins**: Automatically re-packed from `$DECKY_HOME/plugins/<plugin>/` into a `plugin.zip` archive in the device's vault folder.
 - **Zero External CLI Dependencies**: Built purely on Python 3.11+'s standard library HTTPS stack and GitHub's REST + Git Data Trees API—no `git` binary required on SteamOS's immutable root filesystem.
 - **GitHub Sign-in**: Use OAuth Device Flow with a Device Flow-enabled GitHub OAuth App, or paste or import a personal access token directly on the Deck.
 - **Full-Screen Controller-Friendly Pull Wizard**: Compares a remote device snapshot against your local device into 5 clear groups (*Missing Locally*, *Version Mismatch*, *Settings Differ*, *Local Only*, and *Identical*), with independent toggles for installing/matching versions and importing settings.
-- **Hardware Mismatch Protection**: Known hardware/TDP plugins (PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
+- **Hardware Mismatch Protection**: Hardware-sensitive plugins (Battery Tracker, PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
 - **Pre-Pull Rollback Snapshot**: Before applying an import, Decky Sync saves the affected files in `$DECKY_HOME/plugins/.decky-sync/local-rollback.tar.gz`. It restores them if the import fails and offers one-click offline Undo after success.
 
 ## Security Model & Why `"flags": ["root"]` Is Required
@@ -46,7 +47,8 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 Decky Sync is a per-device **backup and import/export tool** backed by a private GitHub repository:
 
 - **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Rename Device Identity** to change the **Device Folder ID** on one before backing up again.
-- **Backup This Device**: Upload your current plugins and settings (with optional plugin exclusions) into `devices/<this-device>/`.
+- Select **Back Up Now** under **Backup This Device** to upload your plugins and settings to `devices/<this-device>/` using your saved exclusions.
+- Open **Backup This Device → Backup History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the Device Folder ID changes which history you see.
 - **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
 
 If another device finishes a backup while yours is uploading, Decky Sync retries up to twice
@@ -54,13 +56,57 @@ using the latest vault revision. If a different backup changed the same device f
 keeps that backup and stops. Check **Rename Device Identity → Device Folder ID** on both devices
 before retrying. Each device needs its own ID.
 
-The wizard uses saved file hashes for the preview and downloads selected settings when you apply the import. Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops the import before any local files change.
+The wizard compares saved file hashes and shows counts of new, changed and local-only settings files.
+It downloads selected settings when you apply the import. Battery Tracker stays visible but unchecked
+on different hardware, including when you use Recommended Defaults with an older backup.
+Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops
+the import before any local files change.
 
 Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Vault backups skip symbolic links. Offline Undo preserves nested links in local plugin and settings folders, including absolute and dangling links, and saves hard links as regular files. Import and Undo reject a symbolic link in place of a plugin's top-level `plugin.json`. An import stops if it would write through a link while merging settings.
 
 If Undo fails, Decky Sync tries to put the current files back. If that recovery also fails, the error shows the root-only folder holding the recovery files. Keep that folder until you have recovered your changes. The offline snapshot only contains files from before the import.
 
 Only use a vault whose writers you trust. Anyone who can read it can see backed-up settings, and imported plugins can run with root access. Store downloads require an HTTPS link and a SHA-256 checksum. If an older backup lacks these, make a fresh backup on the source device.
+
+## Restore an earlier backup
+
+1. Open **Backup History** and choose a version. Use **Older** and **Newer** to browse more backups.
+2. In the wizard, choose the plugins and settings to restore. **Uncheck All** lets you start with an empty selection.
+3. Choose **Review Changes**, check the date and version ID, then select **Restore & Restart Decky Loader**.
+4. To reverse the last restore, open **Safety & Options → Undo Last Import or Restore**. Undo works offline and covers local plugin and settings files. It cannot reverse Heroic choices already applied to Steam.
+
+Restoring uses the reviewed version even if another backup arrives. It leaves the vault history intact.
+Future automatic backups can save the restored files as a new version. Older Store plugins still need
+their original verified downloads to be available.
+
+## Automatic Backups
+
+Open **Backup This Device → Automatic Backups** after linking a private vault. Automatic backups are off by default.
+Enable them on this device and choose when to check.
+
+| Trigger | Behavior |
+| --- | --- |
+| Schedule only (default) | Check every 6 hours, every 12 hours, daily (default) or weekly. A first or overdue check can run as soon as you save. |
+| Quick Access close only | Check for changes three seconds after you close the Quick Access Menu from any tab. No periodic backups. |
+| Both schedule and menu close | Use both triggers. An unchanged menu check leaves the scheduled deadline in place. |
+
+Reopening the menu within three seconds cancels the pending check until the next close.
+Switching tabs leaves the menu open. A menu check skips unchanged content, even if you allow
+unchanged scheduled backups. Any successful upload restarts the schedule interval.
+
+- By default, checks run on external power, including when the battery is full. Systems without a battery
+  count as plugged in. Decky Sync checks for overdue work within a minute of waking while Decky is running.
+  Quick Access can stay closed.
+- Automatic backups use your saved exclusions. **New plugins and their settings are included unless excluded.**
+  Settings can contain secrets. To change the selection, use **Choose Plugins to Backup…** before enabling automatic backups.
+  Heroic matches and collections still require explicit opt-in and a fresh export from Heroic Integration.
+- By default, unchanged files cause no commit. **Last Backup** shows the last upload. A scheduled check advances the timer
+  even if nothing changed. You can enable success notifications. Failure notifications are on by default.
+- If the network, store catalog or Heroic export is unavailable, Decky Sync retries after 5 minutes,
+  doubling the delay up to an hour. It alerts you once per failure streak. Open Quick Access for the latest reason.
+  If a previously backed-up plugin or all its settings disappear, review the change and run a manual backup
+  to confirm the removal. Check unexpected folder conflicts before backing up manually.
+- Signing out, changing vaults or changing the Device Folder ID turns scheduling off. Enable it again for the new destination.
 
 ## Heroic Integration
 

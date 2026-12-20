@@ -10,10 +10,13 @@ import ssl
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from . import schedule
 
 VAULT_SCHEMA_VERSION = 2
 DEFAULT_REPO_NAME = "decky-sync-vault"
@@ -46,6 +49,14 @@ HARDWARE_SENSITIVE_KEYWORDS = (
     "refresh-rate",
     "decky-framegen",
 )
+
+
+def hardware_sensitive(*names: str) -> bool:
+    labels = " ".join(names).lower()
+    return any(keyword in labels for keyword in HARDWARE_SENSITIVE_KEYWORDS) or any(
+        re.sub("[^a-z0-9]", "", name.lower()) in ("batterytracker", "deckybatterytracker", "sdhbatterytracker")
+        for name in names
+    )
 
 
 def valid_store_artifact(url: str, digest: str) -> bool:
@@ -346,11 +357,13 @@ class ConfigStore:
             "repo_name": DEFAULT_REPO_NAME,
             "repo_branch": DEFAULT_REPO_BRANCH,
             "repo_private_verified": False,
-            "store_channel": "stable",
             "oauth_client_id": DEFAULT_GITHUB_CLIENT_ID,
             "last_pushed_at": "",
+            "device_digest": "",
             "excluded_plugins": [],
             "include_heroic": False,
+            "automatic": schedule.DEFAULTS.copy(),
+            "backup_state": {},
         }
 
     def load_config(self) -> dict[str, Any]:
@@ -375,18 +388,53 @@ class ConfigStore:
                 except OSError:
                     pass
         cfg["device_id"] = slugify_device_id(str(cfg["device_id"]))
-        if cfg["store_channel"] not in ("stable", "testing"):
-            cfg["store_channel"] = "stable"
         if not isinstance(cfg["excluded_plugins"], list):
             cfg["excluded_plugins"] = []
+        cfg["automatic"] = schedule.preferences(cfg["automatic"])
+        state = cfg["backup_state"]
+        if not isinstance(state, dict) or any(type(state.get(k, 0)) is not int or state.get(k, 0) < 0
+                                              for k in ("checked_at", "retry_at", "failures", "qam_requested")):
+            cfg["backup_state"] = {}
         return cfg
 
     def save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._config_lock:
             return self._save_config(updates)
 
+    def queue_qam_check(self) -> bool:
+        with self._config_lock:
+            cfg = self._load_config()
+            prefs = cfg["automatic"]
+            if not prefs["enabled"] or prefs["trigger"] == "schedule" or not cfg["repo_private_verified"]:
+                return False
+            state = cfg["backup_state"]
+            state["qam_requested"] = time.time_ns()
+            if not state.get("failures"):
+                state.pop("message", None)
+            self._save_config({"backup_state": state})
+            return True
+
+    def record_backup(self, snapshot: dict[str, Any], updates: dict[str, Any]) -> None:
+        # Never apply an in-flight upload's result to a different vault or a signed-out device.
+        with self._config_lock:
+            current = self._load_config()
+            if all(current[k] == snapshot[k] for k in (
+                "repo_owner", "repo_name", "repo_branch", "device_id", "repo_private_verified",
+                "excluded_plugins", "include_heroic",
+            )):
+                # A close during an upload needs another scan, even if this upload succeeds.
+                pending = current["backup_state"].get("qam_requested")
+                if pending and pending != snapshot["backup_state"].get("qam_requested"):
+                    updates["backup_state"]["qam_requested"] = pending
+                prefs = current["automatic"]
+                if not prefs["enabled"] or prefs["trigger"] != snapshot["automatic"]["trigger"]:
+                    updates.pop("backup_state", None)
+                self._save_config(updates)
+
     def _save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         cfg = self._load_config()
+        destination = ("repo_owner", "repo_name", "repo_branch", "device_id")
+        previous = tuple(cfg[k] for k in destination)
         for key in (
             "device_id",
             "display_name",
@@ -394,20 +442,29 @@ class ConfigStore:
             "repo_name",
             "repo_branch",
             "repo_private_verified",
-            "store_channel",
             "oauth_client_id",
             "last_pushed_at",
+            "device_digest",
             "excluded_plugins",
             "include_heroic",
+            "backup_state",
         ):
             if key in updates and updates[key] is not None:
                 cfg[key] = updates[key]
         cfg["device_id"] = slugify_device_id(str(cfg["device_id"]))
         cfg["display_name"] = str(cfg["display_name"]).strip() or cfg["device_id"]
-        if cfg["store_channel"] not in ("stable", "testing"):
-            cfg["store_channel"] = "stable"
         if not isinstance(cfg["excluded_plugins"], list):
             cfg["excluded_plugins"] = []
+        if "automatic" in updates:
+            old_trigger = cfg["automatic"]["trigger"]
+            cfg["automatic"] = schedule.preferences(updates["automatic"])
+            if not cfg["automatic"]["enabled"] or cfg["automatic"]["trigger"] != old_trigger:
+                cfg["backup_state"] = {}
+        if previous != tuple(cfg[k] for k in destination):
+            cfg["last_pushed_at"] = ""
+            cfg["device_digest"] = ""
+            cfg["backup_state"] = {}
+            cfg["automatic"]["enabled"] = False
         atomic_write_json(self.paths.config_path, cfg, mode=0o600)
         return cfg
 
@@ -447,7 +504,10 @@ class ConfigStore:
             self.paths.auth_path.unlink(missing_ok=True)
         except OSError:
             pass
-        self.save_config({"repo_private_verified": False})
+        self.save_config({
+            "repo_private_verified": False,
+            "automatic": {**self.load_config()["automatic"], "enabled": False},
+        })
 
     def get_public_status(self) -> dict[str, Any]:
         cfg = self.load_config()
@@ -461,10 +521,12 @@ class ConfigStore:
             "hardware_product": self.hardware_product,
             "steamos_version": self.steamos_version,
             "decky_version": self.decky_version,
-            "store_channel": cfg["store_channel"],
             "last_pushed_at": cfg["last_pushed_at"],
             "excluded_plugins": cfg["excluded_plugins"],
             "include_heroic": cfg["include_heroic"] is True,
+            "automatic": cfg["automatic"],
+            "next_check": schedule.next_check(cfg),
+            "backup_message": cfg["backup_state"].get("message", ""),
             "authenticated": bool(auth["access_token"]),
             "username": auth["username"],
             "auth_mode": auth["auth_mode"],

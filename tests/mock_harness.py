@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import urllib.parse
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -308,6 +309,32 @@ class MockGitHubServer:
 
             if key not in self.repos:
                 return self._json_response(404, {"message": "Not Found"})
+
+            if len(sub) == 1 and sub[0].startswith("commits?") and method == "GET":
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                ref = query["sha"][0]
+                prefix = query["path"][0].rstrip("/") + "/"
+                current = self.refs.get(f"{key}:{ref}", {}).get("sha", ref)
+                if current not in self.commits:
+                    return self._json_response(409, {"message": "Git Repository is empty."})
+
+                def device_files(sha):
+                    if not sha:
+                        return {}
+                    entries = self.trees[self.commits[sha]["tree"]["sha"]]
+                    return {entry["path"]: entry["sha"] for entry in entries if entry["path"].startswith(prefix)}
+
+                rows = []
+                while current and len(rows) < int(query["per_page"][0]):
+                    commit = self.commits[current]
+                    parent = commit["parents"][0] if commit["parents"] else None
+                    if device_files(current) != device_files(parent):
+                        rows.append({"sha": current, "commit": {
+                            "tree": commit["tree"], "message": commit.get("message"),
+                            "committer": {"date": "2026-12-20T11:00:00Z"},
+                        }})
+                    current = parent
+                return self._json_response(200, rows)
 
             if sub[:2] == ["contents"] or (len(sub) == 2 and sub[0] == "contents" and method == "PUT"):
                 data = json.loads((body or b"{}").decode("utf-8"))
