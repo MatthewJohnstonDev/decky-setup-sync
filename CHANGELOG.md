@@ -2,6 +2,12 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.5.0
+
+- Transfer Heroic matches, sync preferences, collections, Favorites and Hidden games between devices. Choose which categories to import. Hidden games are unchecked by default, and device-specific settings stay local.
+- Retry backups up to twice when another device updates the vault during upload. This fixes the “Update is not a fast forward” error without overwriting the other device's changes.
+- Prevent simultaneous backups on the same device. If two devices use the same folder ID and their backups conflict, keep the existing backup and explain how to resolve the conflict.
+
 ## v1.5.0-alpha.1
 
 - Optionally back up Heroic matches, sync preferences, collections, Favorites and Hidden games. Import categories independently and keep device-specific Heroic settings local.

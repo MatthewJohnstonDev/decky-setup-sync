@@ -332,6 +332,11 @@ class MockGitHubServer:
                     return self._json_response(200, {"object": {"sha": ref["sha"]}})
                 if method == "PATCH":
                     data = json.loads((body or b"{}").decode("utf-8"))
+                    current = self.refs[f"{key}:{branch}"]["sha"]
+                    if data.get("force"):
+                        raise AssertionError("Backups must never force a branch update")
+                    if current != data["sha"] and current not in self.commits[data["sha"]]["parents"]:
+                        return self._json_response(422, {"message": "Update is not a fast forward"})
                     self.refs[f"{key}:{branch}"] = {"sha": data["sha"]}
                     return self._json_response(200, {"object": {"sha": data["sha"]}})
 

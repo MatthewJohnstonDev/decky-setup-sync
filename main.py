@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,7 @@ class DeckySyncService:
         self.github = github_client or GitHubClient()
         self.store_opener = store_opener
         self.download_fn = download_fn
+        self._backup_lock = threading.Lock()
         self._pull_progress: dict[str, Any] = {
             "status": "idle",
             "phase": "idle",
@@ -224,6 +226,9 @@ class DeckySyncService:
         }
 
     def push_snapshot(self, excluded_plugins: list[str] | None = None, heroic: dict | None = None) -> dict[str, Any]:
+        # Quick Access may have been closed and reopened while a worker is uploading.
+        if not self._backup_lock.acquire(blocking=False):
+            return {"ok": False, "error": "A backup is already running on this device."}
         try:
             token = self._require_auth_token()
             cfg = self.config.load_config()
@@ -291,6 +296,8 @@ class DeckySyncService:
             }
         except (GitHubError, OSError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
+        finally:
+            self._backup_lock.release()
 
     def list_remote_devices(self) -> dict[str, Any]:
         try:

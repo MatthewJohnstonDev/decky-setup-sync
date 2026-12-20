@@ -49,6 +49,11 @@ Decky Sync is a per-device **backup and import/export tool** backed by a private
 - **Backup This Device**: Upload your current plugins and settings (with optional plugin exclusions) into `devices/<this-device>/`.
 - **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
 
+If another device finishes a backup while yours is uploading, Decky Sync retries up to twice
+using the latest vault revision. If a different backup changed the same device folder, Decky Sync
+keeps that backup and stops. Check **Rename Device Identity → Device Folder ID** on both devices
+before retrying. Each device needs its own ID.
+
 The wizard uses saved file hashes for the preview and downloads selected settings when you apply the import. Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops the import before any local files change.
 
 Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Vault backups skip symbolic links. Offline Undo preserves nested links in local plugin and settings folders, including absolute and dangling links, and saves hard links as regular files. Import and Undo reject a symbolic link in place of a plugin's top-level `plugin.json`. An import stops if it would write through a link while merging settings.
@@ -59,7 +64,7 @@ Only use a vault whose writers you trust. Anyone who can read it can see backed-
 
 ## Heroic Integration
 
-Install [Decky Sync v1.5.0-alpha.1](https://github.com/MatthewJohnstonDev/decky-setup-sync/releases/tag/v1.5.0-alpha.1) on both devices. Decky Sync excludes itself from backups.
+Install [Decky Sync v1.5.0](https://github.com/MatthewJohnstonDev/decky-setup-sync/releases/tag/v1.5.0) on both devices. Decky Sync excludes itself from backups.
 With [Heroic Integration Alpha 9](https://github.com/MatthewJohnstonDev/decky-heroic-integration/releases/tag/v0.1.0-alpha.9) or a compatible newer version loaded, open **Choose Plugins to Backup…**, include Heroic Integration
 and check **Include Heroic matches and collections**. This is opt-in. Quick backups remember your choice.
 The export includes Favorites and Hidden games, which are visible to anyone who can read your private vault.

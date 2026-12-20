@@ -857,6 +857,124 @@ class DeckySyncTestSuite(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(package["files"][f"{prefix}/plugin.zip"])) as archive:
             self.assertNotIn("Custom-Sideload-Tool/linked", archive.namelist())
 
+    def test_backup_retries_from_other_devices_commit_without_reuploading(self):
+        source, target = self._backup_pair()
+        transport = source.github._transport
+        uploaded = []
+        other = {}
+
+        def race(method, url, headers, body, timeout):
+            if method == "POST" and url.endswith("/git/blobs"):
+                uploaded.append(body)
+            if method == "PATCH" and not other:
+                other.update(target.push_snapshot())
+                self.assertTrue(other["ok"], other)
+            return transport(method, url, headers, body, timeout)
+
+        with patch.object(source.github, "_transport", side_effect=race):
+            result = source.push_snapshot(["PowerTools"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.gh_server.commits[result["commit_sha"]]["parents"], [other["commit_sha"]])
+        self.assertEqual(len(uploaded), len(set(uploaded)))
+        self.assertEqual(result["uploaded_blobs"], len(uploaded))
+        self.assertEqual({d["device_id"] for d in source.list_remote_devices()["devices"]}, {"source", "target"})
+        self.assertNotIn("PowerTools", [i["folder_name"] for i in target.compute_diff("source")["items"]])
+        self.assertTrue(source.compute_diff("target")["ok"])
+
+    def test_backup_keeps_a_competing_snapshot_with_the_same_device_id(self):
+        source, target = self._backup_pair()
+        target.update_device_config(device_id="source")
+        transport = source.github._transport
+        other = {}
+
+        def race(method, *args):
+            if method == "PATCH" and not other:
+                other.update(target.push_snapshot())
+                self.assertTrue(other["ok"], other)
+            return transport(method, *args)
+
+        with patch.object(source.github, "_transport", side_effect=race):
+            result = source.push_snapshot(["PowerTools"])
+        self.assertFalse(result["ok"])
+        self.assertIn("Device Folder ID", result["error"])
+        self.assertEqual(self.gh_server.refs["testdeckuser/decky-sync-vault:main"]["sha"], other["commit_sha"])
+        self.assertEqual(source.get_status()["excluded_plugins"], [])
+
+    def test_backup_bounds_fast_forward_retries_and_surfaces_other_errors(self):
+        source, _ = self._backup_pair()
+        transport = source.github._transport
+        for status, message, expected in [(409, "Update is not a fast forward", 3),
+                                          (422, "Protected branch update failed", 1)]:
+            calls = []
+
+            def rejected(method, url, headers, body, timeout):
+                if method == "PATCH":
+                    calls.append(json.loads(body))
+                    return status, json.dumps({"message": message}).encode()
+                return transport(method, url, headers, body, timeout)
+
+            with patch.object(source.github, "_transport", side_effect=rejected):
+                result = source.push_snapshot(["PowerTools"])
+            self.assertFalse(result["ok"])
+            self.assertEqual(len(calls), expected)
+            self.assertTrue(all(c["force"] is False for c in calls))
+            self.assertIn("try again" if expected > 1 else message, result["error"])
+
+    def test_backup_rechecks_privacy_before_retrying(self):
+        source, _ = self._backup_pair()
+        transport = source.github._transport
+        calls = []
+
+        def became_public(method, *args):
+            if method == "PATCH":
+                calls.append(method)
+                self.gh_server.repos["testdeckuser/decky-sync-vault"]["private"] = False
+                return 422, b'{"message":"Update is not a fast-forward"}'
+            return transport(method, *args)
+
+        with patch.object(source.github, "_transport", side_effect=became_public):
+            result = source.push_snapshot(["PowerTools"])
+        self.assertIn("PUBLIC", result["error"])
+        self.assertEqual(calls, ["PATCH"])
+
+    def test_first_backups_share_the_vault_marker_and_keep_both_devices(self):
+        source = self._new_service("source", "Galileo")
+        target = self._new_service("target", "Jupiter")
+        populate_mock_deck_a(source.paths)
+        populate_mock_deck_b(target.paths)
+        for device in (source, target):
+            self.assertTrue(device.quick_connect_pat("ghp_mock_secret")["ok"])
+        transport = source.github._transport
+        other = {}
+
+        def race(method, *args):
+            if method == "PATCH" and not other:
+                other.update(target.push_snapshot())
+                self.assertTrue(other["ok"], other)
+            return transport(method, *args)
+
+        with patch.object(source.github, "_transport", side_effect=race):
+            result = source.push_snapshot()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual({d["device_id"] for d in source.list_remote_devices()["devices"]}, {"source", "target"})
+
+    def test_duplicate_local_backup_is_refused_while_first_is_uploading(self):
+        source, _ = self._backup_pair()
+        push = source.github.push_device_snapshot
+        second = {}
+
+        def overlap(**kwargs):
+            if not second:
+                second["started"] = True
+                second.update(source.push_snapshot(["SDH-CssLoader"]))
+            return push(**kwargs)
+
+        with patch.object(source.github, "push_device_snapshot", side_effect=overlap):
+            self.assertTrue(source.push_snapshot(["PowerTools"])["ok"])
+        self.assertFalse(second["ok"])
+        self.assertIn("already", second["error"])
+        self.assertTrue(source.push_snapshot([])["ok"])
+
     def test_incomplete_tree_aborts_without_writing(self) -> None:
         source, _ = self._backup_pair()
         original_api = source.github._api

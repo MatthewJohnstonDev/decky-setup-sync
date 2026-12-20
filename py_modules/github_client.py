@@ -21,6 +21,10 @@ class GitHubError(Exception):
         self.payload = payload
 
 
+class _NotFastForward(GitHubError):
+    """GitHub rejected publication because the commit no longer extends the branch."""
+
+
 class GitHubAuthError(GitHubError):
     """Raised when GitHub authentication fails or is invalid."""
 
@@ -324,6 +328,7 @@ class GitHubClient:
             "GET",
             f"{self.API_BASE}/repos/{owner}/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}",
             token=token,
+            extra_headers={"Cache-Control": "no-cache"},
         )
         if status in (404, 409):
             return None, None
@@ -417,28 +422,28 @@ class GitHubClient:
         existing_blobs: dict[str, str],
         desired_files: dict[str, bytes],
         commit_message: str,
+        uploaded: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        # The caller retains these immutable blobs across retries of the same snapshot.
+        if uploaded is None:
+            uploaded = {}
         new_tree_entries = [
             {"path": path, "mode": "100644", "type": "blob", "sha": None}
             for path in sorted(existing_blobs.keys() - desired_files.keys())
         ]
-        uploaded_blobs = 0
-        reused_blobs = 0
-
         for rel_path, content in sorted(desired_files.items()):
             local_git_sha = compute_git_blob_sha1(content)
             prev = existing_blobs.get(rel_path)
             if prev == local_git_sha:
-                reused_blobs += 1
                 continue
-            blob_sha = self.create_blob(token, owner, repo, content)
-            uploaded_blobs += 1
+            if rel_path not in uploaded:
+                uploaded[rel_path] = self.create_blob(token, owner, repo, content)
             new_tree_entries.append(
                 {
                     "path": rel_path,
                     "mode": "100644",
                     "type": "blob",
-                    "sha": blob_sha,
+                    "sha": uploaded[rel_path],
                 }
             )
 
@@ -446,8 +451,8 @@ class GitHubClient:
             return {
                 "commit_sha": head_commit_sha,
                 "tree_sha": base_tree,
-                "uploaded_blobs": 0,
-                "reused_blobs": reused_blobs,
+                "uploaded_blobs": len(uploaded),
+                "reused_blobs": len(desired_files) - len(uploaded),
             }
 
         created_tree = self._api(
@@ -468,19 +473,25 @@ class GitHubClient:
         )
         new_commit_sha = str(created_commit["sha"])
 
-        self._api(
-            "PATCH",
-            f"/repos/{owner}/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='')}",
-            token=token,
-            json_body={"sha": new_commit_sha, "force": False},
-            expected=(200,),
-        )
+        try:
+            self._api(
+                "PATCH",
+                f"/repos/{owner}/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='')}",
+                token=token,
+                json_body={"sha": new_commit_sha, "force": False},
+                expected=(200,),
+            )
+        except GitHubError as exc:
+            message = str(exc.payload.get("message", "")) if isinstance(exc.payload, dict) else ""
+            if exc.status_code in (409, 422) and "fast forward" in message.lower().replace("-", " "):
+                raise _NotFastForward("The vault changed during backup. Please try again.") from exc
+            raise
 
         return {
             "commit_sha": new_commit_sha,
             "tree_sha": new_tree_sha,
-            "uploaded_blobs": uploaded_blobs,
-            "reused_blobs": reused_blobs,
+            "uploaded_blobs": len(uploaded),
+            "reused_blobs": len(desired_files) - len(uploaded),
         }
 
     def push_device_snapshot(
@@ -504,28 +515,62 @@ class GitHubClient:
         device_prefix = f"devices/{device_id}/"
         if any(not path.startswith(device_prefix) for path in snapshot_files):
             raise GitHubError("Snapshot contains files outside this device's folder.")
-        # Only this device's files may be pruned. GitHub inherits everything else from base_tree.
-        existing_blobs = {
-            item["path"]: item["sha"] for item in existing_tree
-            if item.get("type") == "blob" and (
-                item["path"].startswith(device_prefix) or (vault_file is not None and item["path"] == "vault.json")
-            )
-        }
+
+        def device_blobs(tree: list[dict[str, Any]]) -> dict[str, str]:
+            # Only this device's files may be pruned. Inherit other folders from base_tree.
+            return {
+                item["path"]: item["sha"] for item in tree
+                if item.get("type") == "blob" and item["path"].startswith(device_prefix)
+            }
+
+        def marker(tree: list[dict[str, Any]]) -> str | None:
+            return next((i["sha"] for i in tree if i["path"] == "vault.json"), None)
+
+        original = device_blobs(existing_tree)
+        original_marker = current_marker = marker(existing_tree)
         desired_files = dict(snapshot_files)
         if vault_file is not None:
             desired_files["vault.json"] = vault_file
 
-        res = self._commit_tree_updates(
-            token=token,
-            owner=owner,
-            repo=repo,
-            branch=branch,
-            head_commit_sha=head_commit_sha,
-            existing_blobs=existing_blobs,
-            base_tree=base_tree,
-            desired_files=desired_files,
-            commit_message=commit_message or f"Sync snapshot from {device_id}",
-        )
+        uploaded: dict[str, str] = {}
+        existing_blobs = original.copy()
+        for attempt in range(3):
+            if vault_file is not None and current_marker:
+                existing_blobs["vault.json"] = current_marker
+            try:
+                res = self._commit_tree_updates(
+                    token=token,
+                    owner=owner,
+                    repo=repo,
+                    branch=branch,
+                    head_commit_sha=head_commit_sha,
+                    existing_blobs=existing_blobs,
+                    base_tree=base_tree,
+                    desired_files=desired_files,
+                    commit_message=commit_message or f"Sync snapshot from {device_id}",
+                    uploaded=uploaded,
+                )
+                break
+            except _NotFastForward:
+                if attempt == 2:
+                    raise
+                # Refresh the parent AND tree. Never create a deleted branch on retry.
+                self.assert_private_repo(token, owner, repo)
+                head_commit_sha, base_tree = self.get_branch_head(token, owner, repo, branch)
+                if not head_commit_sha or not base_tree:
+                    raise GitHubError("The vault branch disappeared during backup. Check your vault settings.")
+                existing_tree = self.get_recursive_tree(token, owner, repo, base_tree)
+                existing_blobs = device_blobs(existing_tree)
+                if existing_blobs != original and existing_blobs != {
+                    path: compute_git_blob_sha1(data) for path, data in snapshot_files.items()
+                }:
+                    raise GitHubError(
+                        "Another backup changed this device's folder. Its changes were kept. "
+                        "Check that each device has a different Device Folder ID before trying again."
+                    )
+                current_marker = marker(existing_tree)
+                if vault_file is not None and current_marker not in (original_marker, compute_git_blob_sha1(vault_file)):
+                    raise GitHubError("The vault metadata changed during backup. Please try again.")
         res["total_device_files"] = len(snapshot_files)
         return res
 

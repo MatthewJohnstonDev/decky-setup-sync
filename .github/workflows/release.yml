@@ -85,9 +85,9 @@ jobs:
         run: |
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
-          fi
+          # Checkout by commit can leave a lightweight tag without the release notes.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
           TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG" | sed '/./,$!d')"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-sync.zip --clobber
