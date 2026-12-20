@@ -170,13 +170,13 @@ export const QuickAccessPanel: React.FC = () => {
     Navigation.CloseSideMenus();
   };
 
-  const executeDeviceBackup = async (excludedPlugins?: string[]) => {
+  const executeDeviceBackup = async (excludedPlugins?: string[], includeHeroic = status?.include_heroic ?? false) => {
     setBackingUp(true);
     setError("");
     setFeedback("");
     setWarnings([]);
     try {
-      const res = await pushSnapshot(excludedPlugins);
+      const res = await pushSnapshot(excludedPlugins, includeHeroic);
       if (!res.ok) {
         setError(res.error || "Device backup failed.");
         return;
@@ -205,7 +205,8 @@ export const QuickAccessPanel: React.FC = () => {
         <PushOptionsModal
           plugins={scanRes.plugins}
           initialExcluded={status.excluded_plugins}
-          onPushSelected={(excluded) => executeDeviceBackup(excluded)}
+          initialHeroic={status.include_heroic}
+          onPushSelected={executeDeviceBackup}
         />
       );
     } catch (err) {
@@ -217,7 +218,7 @@ export const QuickAccessPanel: React.FC = () => {
     showModal(
       <ConfirmModal
         strTitle="Restore Pre-Import Backup?"
-        strDescription="Restores overwritten plugins and settings from your offline local-rollback.tar.gz archive and restarts Decky Loader."
+        strDescription="Restores overwritten plugins and settings from your offline local-rollback.tar.gz archive and restarts Decky Loader. Already applied Heroic matches and Steam collections stay in place."
         strOKButtonText="Restore & Restart"
         strCancelButtonText="Cancel"
         onOK={async () => {
@@ -341,7 +342,7 @@ export const QuickAccessPanel: React.FC = () => {
               <ButtonItem
                 layout="below"
                 disabled={backingUp}
-                description={`Uploads this device's plugins and settings to devices/${status.device_id}/.`}
+                description={`Uploads this device's plugins and settings to devices/${status.device_id}/. ${status.include_heroic ? "Includes Heroic matches and collections." : "Use Choose Plugins to include Heroic library data."}`}
                 onClick={() => executeDeviceBackup()}
               >
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>

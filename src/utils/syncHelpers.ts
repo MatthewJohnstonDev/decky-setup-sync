@@ -1,4 +1,14 @@
-import type { DeviceManifest, DiffItem, DiffStatus, PullSelection } from "../types";
+import type { DeviceManifest, DiffItem, DiffStatus, HeroicChoice, PullSelection } from "../types";
+
+export const HEROIC_LABELS: Record<HeroicChoice, string> = {
+  manual: "Manual Steam matches",
+  auto: "Automatic Steam matches",
+  manual_unmatched: "No Steam match choices",
+  preferences: "Sync exclusions and allowances",
+  collections: "Steam collections",
+  favorite: "Favorites",
+  hidden: "Hidden games",
+};
 
 export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "missing_locally",
@@ -79,6 +89,7 @@ export function buildDefaultSelections(items: DiffItem[]): Record<string, PullSe
     map[item.folder_name] = {
       folder_name: item.folder_name,
       install_plugin: Boolean(item.default_install_plugin),
+      ...(item.portable_defaults?.length ? { portable: item.portable_defaults } : {}),
       import_settings: Boolean(item.default_import_settings),
       uninstall_local: Boolean(item.default_uninstall_local),
     };
@@ -114,6 +125,7 @@ export function summarizePullPlan(
   items: DiffItem[],
   selections: Record<string, PullSelection>
 ): PullPlanSummary {
+  let heroicCount = 0;
   let installCount = 0;
   let settingsCount = 0;
   let uninstallCount = 0;
@@ -128,6 +140,7 @@ export function summarizePullPlan(
       }
       continue;
     }
+    heroicCount += sel.portable?.length ?? 0;
     if (sel.install_plugin) {
       installCount += 1;
     }
@@ -150,6 +163,9 @@ export function summarizePullPlan(
   if (installCount > 0) {
     parts.push(`Install/update ${installCount} plugin${installCount === 1 ? "" : "s"}`);
   }
+  if (heroicCount > 0) {
+    parts.push(`merge ${heroicCount} Heroic ${heroicCount === 1 ? "category" : "categories"}`);
+  }
   if (settingsCount > 0) {
     parts.push(`import settings for ${settingsCount} plugin${settingsCount === 1 ? "" : "s"}`);
   }
@@ -162,7 +178,7 @@ export function summarizePullPlan(
     );
   }
 
-  const hasActions = installCount > 0 || settingsCount > 0 || uninstallCount > 0;
+  const hasActions = heroicCount > 0 || installCount > 0 || settingsCount > 0 || uninstallCount > 0;
   const summaryText =
     parts.length > 0 ? parts.join(", ") + "." : "No changes selected.";
 
@@ -178,6 +194,11 @@ export function summarizePullPlan(
 }
 
 export function formatSettingsDiffDetails(item: DiffItem): string {
+  if (item.heroic && item.status !== "local_only") {
+    return Object.keys(item.portable_counts ?? {}).length
+      ? "Heroic choices available · local decisions take priority"
+      : "No portable choices · raw device settings stay local";
+  }
   if (!item.has_remote_settings) {
     return "No settings in snapshot";
   }

@@ -350,6 +350,7 @@ class ConfigStore:
             "oauth_client_id": DEFAULT_GITHUB_CLIENT_ID,
             "last_pushed_at": "",
             "excluded_plugins": [],
+            "include_heroic": False,
         }
 
     def load_config(self) -> dict[str, Any]:
@@ -397,6 +398,7 @@ class ConfigStore:
             "oauth_client_id",
             "last_pushed_at",
             "excluded_plugins",
+            "include_heroic",
         ):
             if key in updates and updates[key] is not None:
                 cfg[key] = updates[key]
@@ -462,6 +464,7 @@ class ConfigStore:
             "store_channel": cfg["store_channel"],
             "last_pushed_at": cfg["last_pushed_at"],
             "excluded_plugins": cfg["excluded_plugins"],
+            "include_heroic": cfg["include_heroic"] is True,
             "authenticated": bool(auth["access_token"]),
             "username": auth["username"],
             "auth_mode": auth["auth_mode"],

@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from . import portable
 from .config import VAULT_SCHEMA_VERSION, build_ssl_context
 
 
@@ -561,6 +562,7 @@ class GitHubClient:
                     "plugin_zip_blob_sha": "",
                     "plugin_zip_size": 0,
                     "settings_blobs": {},
+                    "portable": {},
                 },
             )
             if inner_path == "meta.json":
@@ -569,6 +571,9 @@ class GitHubClient:
             elif inner_path == "plugin.zip":
                 p_entry["plugin_zip_blob_sha"] = str(item["sha"])
                 p_entry["plugin_zip_size"] = int(item.get("size") or 0)
+            elif inner_path in ("portable/matches.json", "portable/collections.json"):
+                kind = inner_path.removeprefix("portable/").removesuffix(".json")
+                p_entry["portable"][kind] = item
             elif inner_path.startswith("settings/"):
                 settings_rel = inner_path[len("settings/"):]
                 p_entry["settings_blobs"][settings_rel] = str(item["sha"])
@@ -577,6 +582,23 @@ class GitHubClient:
         for folder_name in sorted(plugins_map.keys(), key=str.lower):
             entry = plugins_map[folder_name]
             meta = entry.get("meta") or {}
+            is_heroic = portable.heroic(folder_name, meta.get("package_name"), meta.get("display_name"))
+            if is_heroic or portable.protected_settings(str(meta.get("settings_folder") or folder_name)):
+                entry["settings_blobs"] = {}  # Also block legacy backups before fetching any raw settings.
+            documents = {}
+            if is_heroic and (entry["portable"] or "portable_hashes" in meta):
+                checksums = meta.get("portable_hashes")
+                for kind in portable.KINDS:
+                    item = entry["portable"].get(kind)
+                    if not item or not isinstance(checksums, dict) or int(item.get("size") or 0) > portable.MAX_BYTES:
+                        raise GitHubError("Incomplete or oversized Heroic backup.")
+                    data = self.get_blob_bytes(token, owner, repo, str(item["sha"]))
+                    if len(data) > portable.MAX_BYTES or hashlib.sha256(data).hexdigest() != checksums.get(kind):
+                        raise GitHubError("Heroic backup checksum mismatch.")
+                    try:
+                        documents[kind] = portable.select(kind, json.loads(data))
+                    except (ValueError, RecursionError) as exc:
+                        raise GitHubError("Invalid or unsupported Heroic backup.") from exc
             # Preview using the manifest. Keep immutable blob IDs, not the settings contents.
             declared = meta.get("settings_hashes")
             hashes = {}
@@ -600,6 +622,8 @@ class GitHubClient:
                     "requires_root": bool(meta.get("requires_root", False)),
                     "hardware_sensitive": bool(meta.get("hardware_sensitive", False)),
                     "settings_folder": str(meta.get("settings_folder") or folder_name),
+                    "heroic": is_heroic,
+                    "portable": documents,
                     "has_settings": bool(hashes),
                     "settings_hashes": hashes,
                     "settings_complete": (

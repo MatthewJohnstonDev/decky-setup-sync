@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .portable import choices
 from .config import valid_store_artifact
 
 
@@ -75,6 +76,12 @@ def compute_device_diff(
             settings_diff["differs"] = bool(settings_diff["added"] or settings_diff["modified"])
         remote_has_settings = bool(remote.get("has_settings")) or bool(remote.get("settings_hashes"))
 
+        available = choices(remote["portable"]) if remote.get("portable") else {}
+        current = choices(local["portable"]) if local and local.get("portable") else {}
+        counts_by_kind = {k: len({v for _, v in rows}) if k == "collections" else len(rows)
+                          for k, rows in available.items() if rows}
+        additional = [k for k, rows in available.items() if rows - current.get(k, set())]
+
         if local is None:
             status = "missing_locally"
             default_install = not block_default
@@ -94,6 +101,8 @@ def compute_device_diff(
             default_install = False
             default_import_settings = False
 
+        if additional and status == "identical":
+            status = "settings_differ"
         counts[status] += 1
         can_install = bool(remote.get("plugin_zip_blob_sha")) or (
             remote.get("source_type") == "store"
@@ -113,6 +122,9 @@ def compute_device_diff(
                 "can_install": can_install,
                 "local_version": local.get("version") if local else None,
                 "remote_version": remote.get("version"),
+                "heroic": bool(remote.get("heroic")),
+                "portable_counts": counts_by_kind,
+                "portable_defaults": [] if block_default else [k for k in additional if k != "hidden"],
                 "has_remote_settings": remote_has_settings,
                 "has_local_settings": bool(local.get("has_settings")) if local else False,
                 "settings_folder": remote.get("settings_folder") or folder_name,

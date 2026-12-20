@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from . import portable
 from .config import DEFAULT_REPO_BRANCH, MAX_BLOB_BYTES, SELF_PLUGIN_NAMES, VAULT_SCHEMA_VERSION, DeckyPaths
 
 SKIP_ZIP_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", "node_modules"}
@@ -118,6 +119,7 @@ def _serialize_plugin_files(
 
     if (
         plugin.get("settings_hashes")
+        and not portable.protected_settings(settings_folder, folder_name, plugin["package_name"], plugin["display_name"])
         and settings_folder.lower() not in SELF_PLUGIN_NAMES
         and settings_dir.parent == paths.all_settings_dir
         and settings_dir.resolve() != paths.settings_dir.resolve()
@@ -170,6 +172,15 @@ def _serialize_plugin_files(
             not skipped_links and written_settings_hashes.keys() == plugin.get("settings_hashes", {}).keys()
         ),
     }
+    if plugin.get("heroic") and plugin.get("portable") is not None:
+        hashes = {}
+        for kind in portable.KINDS:
+            data = portable.encode(portable.select(kind, plugin["portable"].get(kind)))
+            if len(data) > max_blob_bytes:
+                raise ValueError("Heroic backup exceeds the vault file size limit.")
+            files[f"{plugin_prefix}/portable/{kind}.json"] = data
+            hashes[kind] = sha256_bytes(data)
+        meta_payload["portable_hashes"] = hashes
     files[f"{plugin_prefix}/meta.json"] = (
         json.dumps(meta_payload, indent=2, sort_keys=False) + "\n"
     ).encode("utf-8")

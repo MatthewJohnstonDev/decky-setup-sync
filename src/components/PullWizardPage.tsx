@@ -15,10 +15,11 @@ import {
   FaShieldAlt,
 } from "react-icons/fa";
 import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
-import type { DeviceDiffResponse, DiffItem, PullProgress, PullSelection } from "../types";
+import type { DeviceDiffResponse, DiffItem, HeroicChoice, PullProgress, PullSelection } from "../types";
 import {
   buildDefaultSelections,
   DIFF_GROUP_ORDER,
+  HEROIC_LABELS,
   formatRelativeTime,
   formatSettingsDiffDetails,
   getStatusColor,
@@ -142,7 +143,7 @@ export const PullWizardPage: React.FC = () => {
       return;
     }
     const chosen = Object.values(selections).filter(
-      (s) => s.install_plugin || s.import_settings || s.uninstall_local
+      (s) => s.install_plugin || s.import_settings || s.uninstall_local || s.portable?.length
     );
     setProgress(null);
     setError("");
@@ -274,7 +275,7 @@ export const PullWizardPage: React.FC = () => {
                   }
                 />
               </div>
-              <div style={{ minWidth: "220px" }}>
+              {!item.heroic && <div style={{ minWidth: "220px" }}>
                 <DialogCheckbox
                   controlled
                   checked={sel.import_settings}
@@ -284,7 +285,7 @@ export const PullWizardPage: React.FC = () => {
                     updateSelection(item.folder_name, { import_settings: checked })
                   }
                 />
-              </div>
+              </div>}
             </>
           ) : (
             <div style={{ minWidth: "260px" }}>
@@ -299,6 +300,27 @@ export const PullWizardPage: React.FC = () => {
             </div>
           )}
         </Focusable>
+        {item.heroic && Object.keys(item.portable_counts ?? {}).length > 0 && (
+          <div style={{ marginTop: "8px" }}>
+            <div style={{ color: "#b8c6d1", fontSize: "13px" }}>
+              Counts are from the source device. Existing manual matches and sync choices win.
+              Collections only gain games, waiting for local shortcuts as needed.
+              {!item.local_version && !sel.install_plugin && " Choices wait until Heroic Integration is installed."}
+            </div>
+            {(Object.keys(HEROIC_LABELS) as HeroicChoice[]).map(key => {
+              const count = item.portable_counts?.[key];
+              const chosen = sel.portable ?? [];
+              return count ? (
+                <DialogCheckbox key={key} controlled checked={chosen.includes(key)}
+                  label={`${HEROIC_LABELS[key]} (${count})`}
+                  onChange={checked => updateSelection(item.folder_name, {
+                    portable: checked ? [...chosen, key] : chosen.filter(k => k !== key),
+                  })}
+                />
+              ) : null;
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -541,9 +563,15 @@ export const PullWizardPage: React.FC = () => {
           </div>
 
           <div style={{ marginBottom: "16px", fontSize: "13px" }}>
+            {Object.values(selections).some(sel => sel.portable?.length) && (
+              <p style={{ color: "#fde68a" }}>
+                Heroic Integration merges the selected choices after restart. Undo can cancel pending
+                assignments but cannot reverse matches or Steam changes already applied.
+              </p>
+            )}
             {items.map((item) => {
               const sel = selections[item.folder_name];
-              if (!sel || (!sel.install_plugin && !sel.import_settings && !sel.uninstall_local)) {
+              if (!sel || (!sel.install_plugin && !sel.import_settings && !sel.uninstall_local && !sel.portable?.length)) {
                 return null;
               }
               const actions: string[] = [];
@@ -552,6 +580,9 @@ export const PullWizardPage: React.FC = () => {
               }
               if (sel.import_settings) {
                 actions.push("Overwrite settings/");
+              }
+              if (sel.portable?.length) {
+                actions.push("Queue for Heroic Integration: " + sel.portable.map(k => HEROIC_LABELS[k]).join(", "));
               }
               if (sel.uninstall_local) {
                 actions.push("Remove local plugin");
@@ -567,7 +598,7 @@ export const PullWizardPage: React.FC = () => {
                   }}
                 >
                   <strong>{item.display_name}</strong>
-                  <span style={{ color: "#93c5fd" }}>{actions.join(" + ")}</span>
+                  <span style={{ color: "#93c5fd", maxWidth: "70%" }}>{actions.join(" + ")}</span>
                 </div>
               );
             })}

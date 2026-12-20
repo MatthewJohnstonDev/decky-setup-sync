@@ -2,6 +2,10 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.5.0-alpha.1
+
+- Optionally back up Heroic matches, sync preferences, collections, Favorites and Hidden games. Import categories independently and keep device-specific Heroic settings local.
+
 ## v1.4.0
 
 - **Import and Undo now need Decky Loader v3.1.10 or later.** Earlier releases give the Deck user ownership of the plugins folder, so Decky Sync cannot protect its import files there. Backup still works on older releases.

@@ -10,6 +10,7 @@ PLUGIN_ROOT = str(Path(__file__).resolve().parent)
 if PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, PLUGIN_ROOT)
 
+from py_modules import portable
 from py_modules.config import (
     DEFAULT_REPO_NAME,
     ConfigStore,
@@ -222,7 +223,7 @@ class DeckySyncService:
             "plugins": plugins,
         }
 
-    def push_snapshot(self, excluded_plugins: list[str] | None = None) -> dict[str, Any]:
+    def push_snapshot(self, excluded_plugins: list[str] | None = None, heroic: dict | None = None) -> dict[str, Any]:
         try:
             token = self._require_auth_token()
             cfg = self.config.load_config()
@@ -232,8 +233,8 @@ class DeckySyncService:
             effective_excluded = (
                 list(excluded_plugins) if excluded_plugins is not None else list(cfg["excluded_plugins"])
             )
-            if excluded_plugins is not None:
-                self.config.save_config({"excluded_plugins": effective_excluded})
+            if excluded_plugins is None and cfg["include_heroic"] and heroic is None:
+                raise ValueError("Heroic export unavailable. Review your backup selections.")
 
             scan_res = self.scan_local_plugins()
             plugins = scan_res["plugins"]
@@ -246,6 +247,13 @@ class DeckySyncService:
                 decky_version=self.config.decky_version,
                 plugin_count=len(plugins),
             )
+            if heroic is not None:
+                if not isinstance(heroic, dict):
+                    raise ValueError("Invalid Heroic export.")
+                providers = [p for p in plugins if p.get("heroic") and p["folder_name"] not in effective_excluded]
+                if len(providers) != 1:
+                    raise ValueError("Select one Heroic Integration plugin to include its library data.")
+                providers[0]["portable"] = heroic
             packaged = build_device_snapshot_files(
                 manifest,
                 plugins,
@@ -265,6 +273,8 @@ class DeckySyncService:
             self.config.save_config(
                 {
                     "last_pushed_at": manifest["last_pushed_at"],
+                    "excluded_plugins": effective_excluded,
+                    "include_heroic": heroic is not None,
                     "repo_private_verified": True,
                 }
             )
@@ -279,7 +289,7 @@ class DeckySyncService:
                 "last_pushed_at": manifest["last_pushed_at"],
                 "plugin_status": self.get_status(),
             }
-        except (GitHubError, OSError) as exc:
+        except (GitHubError, OSError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def list_remote_devices(self) -> dict[str, Any]:
@@ -298,7 +308,7 @@ class DeckySyncService:
         except (PrivateRepoRequiredError, GitHubError) as exc:
             return {"ok": False, "error": str(exc), "devices": []}
 
-    def compute_diff(self, remote_device_id: str) -> dict[str, Any]:
+    def compute_diff(self, remote_device_id: str, heroic: dict | None = None) -> dict[str, Any]:
         try:
             token = self._require_auth_token()
             cfg = self.config.load_config()
@@ -312,6 +322,10 @@ class DeckySyncService:
                 remote_device_id=remote_device_id,
             )
             local_scan = self.scan_local_plugins()
+            if isinstance(heroic, dict):
+                for plugin in local_scan["plugins"]:
+                    if plugin.get("heroic"):
+                        plugin["portable"] = {k: portable.select(k, heroic.get(k)) for k in portable.KINDS}
             diff = compute_device_diff(
                 local_device=local_scan["device"],
                 local_plugins=local_scan["plugins"],
@@ -319,7 +333,7 @@ class DeckySyncService:
             )
             self._preview = (self._preview_key(cfg, remote_device_id), snapshot)
             return {"ok": True, **diff}
-        except (GitHubError, OSError) as exc:
+        except (GitHubError, OSError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def apply_pull(
@@ -568,14 +582,14 @@ class Plugin:
     async def scan_local_plugins(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().scan_local_plugins)
 
-    async def push_snapshot(self, excluded_plugins: list[str] | None = None) -> dict[str, Any]:
-        return await asyncio.to_thread(self._svc().push_snapshot, excluded_plugins)
+    async def push_snapshot(self, excluded_plugins: list[str] | None = None, heroic: dict | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().push_snapshot, excluded_plugins, heroic)
 
     async def list_remote_devices(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._svc().list_remote_devices)
 
-    async def compute_diff(self, remote_device_id: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self._svc().compute_diff, remote_device_id)
+    async def compute_diff(self, remote_device_id: str, heroic: dict | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().compute_diff, remote_device_id, heroic)
 
     async def start_pull(
         self,

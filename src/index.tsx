@@ -22,7 +22,8 @@ export default definePlugin(() => {
             } settings from offline backup.`
           : `Installed ${receipt.installed_plugins?.length ?? 0} plugins and imported ${
               receipt.imported_settings?.length ?? 0
-            } settings from ${receipt.source_display_name || receipt.source_device_id}.`;
+            } settings from ${receipt.source_display_name || receipt.source_device_id}.` +
+            (receipt.heroic_choices?.length ? " Heroic choices queued for import." : "");
 
       toaster.toast({
         title: receipt.action === "rollback" ? "Decky Sync Rollback Complete" : "Decky Sync Import Complete",

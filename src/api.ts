@@ -116,8 +116,20 @@ export async function scanLocalPlugins(): Promise<{
   );
 }
 
-export async function pushSnapshot(excludedPlugins?: string[]): Promise<PushResult> {
-  return call<[string[] | undefined], PushResult>("push_snapshot", excludedPlugins);
+function heroicBridge() {
+  return (window as Window & {
+    __HEROIC_INTEGRATION__?: { exportForDeckySync?: () => Promise<unknown> }
+  }).__HEROIC_INTEGRATION__;
+}
+
+export function canExportHeroic() {
+  return typeof heroicBridge()?.exportForDeckySync === "function";
+}
+
+export async function pushSnapshot(excludedPlugins?: string[], includeHeroic = false): Promise<PushResult> {
+  const data = includeHeroic ? await heroicBridge()?.exportForDeckySync?.() : null;
+  if (includeHeroic && !data) throw Error("Heroic Integration is unavailable. Reload it and try again.");
+  return call<[string[] | undefined, unknown], PushResult>("push_snapshot", excludedPlugins, data);
 }
 
 export async function listRemoteDevices(): Promise<{
@@ -135,7 +147,9 @@ export async function listRemoteDevices(): Promise<{
 }
 
 export async function computeDiff(remoteDeviceId: string): Promise<DeviceDiffResponse> {
-  return call<[string], DeviceDiffResponse>("compute_diff", remoteDeviceId);
+  // A missing provider or incomplete Steam scan must not block other plugins.
+  const local = await heroicBridge()?.exportForDeckySync?.().catch(() => null);
+  return call<[string, unknown], DeviceDiffResponse>("compute_diff", remoteDeviceId, local ?? null);
 }
 
 export async function startPull(

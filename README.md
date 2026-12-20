@@ -57,6 +57,28 @@ If Undo fails, Decky Sync tries to put the current files back. If that recovery 
 
 Only use a vault whose writers you trust. Anyone who can read it can see backed-up settings, and imported plugins can run with root access. Store downloads require an HTTPS link and a SHA-256 checksum. If an older backup lacks these, make a fresh backup on the source device.
 
+## Heroic Integration
+
+Install [Decky Sync v1.5.0-alpha.1](https://github.com/MatthewJohnstonDev/decky-setup-sync/releases/tag/v1.5.0-alpha.1) on both devices. Decky Sync excludes itself from backups.
+With [Heroic Integration Alpha 9](https://github.com/MatthewJohnstonDev/decky-heroic-integration/releases/tag/v0.1.0-alpha.9) or a compatible newer version loaded, open **Choose Plugins to Backup…**, include Heroic Integration
+and check **Include Heroic matches and collections**. This is opt-in. Quick backups remember your choice.
+The export includes Favorites and Hidden games, which are visible to anyone who can read your private vault.
+If an opted-in export fails, reload Heroic Integration or resolve duplicate shortcuts before retrying.
+Unchecking the option on a new backup removes the portable files from the current snapshot.
+
+Decky Sync stores two versioned files under the plugin's `portable/` folder, `matches.json` and
+`collections.json`. It verifies both checksums for the preview. It skips Heroic's raw settings on backup and
+import, including older vault snapshots containing SQLite databases and download state. Existing vault
+history is unchanged. Make a fresh backup to enable the portable options.
+
+On the other device, review the Heroic categories independently of plugin installation.
+Source counts include existing choices. Recommended Defaults selects categories with additional data,
+except Hidden. When the local library cannot be compared, all available categories except Hidden are
+offered by default. A compatible Heroic Integration merges queued choices after restart.
+Local manual decisions and explicit sync preferences take priority. Collection memberships wait
+for local shortcuts without creating them. The offline snapshot covers the separate import queue
+in `settings/.decky-sync-heroic/`. Undo cannot reverse decisions or Steam assignments already applied.
+
 ## Repository Vault Structure
 
 ```text

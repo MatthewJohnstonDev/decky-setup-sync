@@ -15,6 +15,7 @@ from .config import (
     read_json_file,
     valid_store_artifact,
 )
+from .portable import heroic, protected_settings
 from .packager import compute_settings_hashes
 
 STORE_ENDPOINTS = {
@@ -171,8 +172,9 @@ def scan_local_plugins(
         )
         if settings_dir and settings_dir.resolve() == paths.settings_dir.resolve():
             settings_dir = None
-        settings_hashes = compute_settings_hashes(settings_dir)
         settings_folder = settings_dir.name if settings_dir else folder_name
+        protected = protected_settings(settings_folder, folder_name, package_name, display_name)
+        settings_hashes = {} if protected else compute_settings_hashes(settings_dir)
 
         # Match against Decky Store API
         store_entry = None
@@ -217,6 +219,7 @@ def scan_local_plugins(
                 "hardware_sensitive": _is_hardware_sensitive(
                     folder_name, package_name, display_name, [str(t) for t in tags]
                 ),
+                "heroic": heroic(folder_name, package_name, display_name),
                 "settings_folder": settings_folder,
                 "has_settings": bool(settings_hashes),
                 "settings_hashes": settings_hashes,

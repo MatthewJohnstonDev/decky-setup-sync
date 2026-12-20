@@ -13,6 +13,7 @@ export interface PullReceipt {
   source_device_id: string;
   source_display_name?: string;
   installed_plugins?: string[];
+  heroic_choices?: string[];
   imported_settings?: string[];
   uninstalled_plugins?: string[];
   restored_plugins?: number;
@@ -29,6 +30,7 @@ export interface PluginStatus {
   store_channel: StoreChannel;
   last_pushed_at: string;
   excluded_plugins: string[];
+  include_heroic: boolean;
   authenticated: boolean;
   username: string;
   auth_mode: string;
@@ -54,6 +56,7 @@ export interface DeviceManifest {
 }
 
 export interface ScannedPlugin {
+  heroic?: boolean;
   folder_name: string;
   package_name: string;
   display_name: string;
@@ -109,7 +112,12 @@ export interface SettingsDiffInfo {
   local_file_count: number;
 }
 
+export type HeroicChoice = "manual" | "auto" | "manual_unmatched" | "preferences" | "collections" | "favorite" | "hidden";
+
 export interface DiffItem {
+  heroic?: boolean;
+  portable_counts?: Partial<Record<HeroicChoice, number>>;
+  portable_defaults?: HeroicChoice[];
   folder_name: string;
   display_name: string;
   author: string;
@@ -141,6 +149,7 @@ export interface DeviceDiffResponse {
 }
 
 export interface PullSelection {
+  portable?: HeroicChoice[];
   folder_name: string;
   install_plugin: boolean;
   import_settings: boolean;

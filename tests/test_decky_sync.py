@@ -107,6 +107,111 @@ class DeckySyncTestSuite(unittest.TestCase):
             service.update_device_config(device_id=saved_id)
             self.assertEqual(DeckySyncService(paths=paths).get_status()["device_id"], saved_id)
 
+    def _heroic_pair(self):
+        source, target = self._backup_pair()
+        slug = "decky-heroic-integration"
+        for device in (source, target):
+            plugin = device.paths.plugins_dir / slug
+            plugin.mkdir()
+            (plugin / "plugin.json").write_text(json.dumps({"name": "Heroic Integration"}))
+            settings = device.paths.all_settings_dir / slug
+            settings.mkdir()
+            for name in ("heroic_integration.db", "heroic_integration.db-wal", "downloads.json"):
+                (settings / name).write_bytes(b"private local data")
+        data = {
+            "matches": {"format": slug + ".matches", "version": 1, "games": {
+                "gog:1": {"match": "manual", "steamAppId": 22, "allowSync": True, "shortcutId": 111,
+                          "managedByPlugin": True, "token": "secret"},
+                "nile:2": {"match": "manual_unmatched", "skipSync": True},
+                "legendary:A": {"match": "auto", "steamAppId": 33}}},
+            "collections": {"format": slug + ".collections", "version": 1,
+                            "collections": [{"id": "a", "name": "RPG"}],
+                            "games": {"gog:1": {"collections": ["a"], "hidden": True, "favorite": True}}},
+        }
+        self.assertTrue(source.push_snapshot([], data)["ok"])
+        self.assertTrue(source.get_status()["include_heroic"])
+        return source, target, slug, data
+
+    def test_heroic_selective_round_trip_pending_queue_and_undo(self):
+        source, target, slug, data = self._heroic_pair()
+        self.assertFalse(source.push_snapshot()["ok"])  # unavailable provider must not erase the export
+        for value in self.gh_server.blobs.values():
+            self.assertNotIn(b"private local data", value)
+            self.assertNotIn(b"managedByPlugin", value)
+            self.assertNotIn(b"shortcutId", value)
+            self.assertNotIn(b'"secret"', value)
+        diff = target.compute_diff("source", data)
+        item = next(i for i in diff["items"] if i["folder_name"] == slug)
+        self.assertEqual(item["status"], "identical")
+        self.assertEqual(item["portable_defaults"], [])
+        diff = target.compute_diff("source")
+        item = next(i for i in diff["items"] if i["folder_name"] == slug)
+        self.assertEqual(item["status"], "settings_differ")
+        self.assertFalse(item["has_remote_settings"])
+        self.assertEqual(item["portable_counts"], {"manual": 1, "auto": 1, "manual_unmatched": 1,
+                         "preferences": 2, "collections": 1, "favorite": 1, "hidden": 1})
+        self.assertNotIn("hidden", item["portable_defaults"])
+        inbox = target.paths.all_settings_dir / ".decky-sync-heroic"
+        inbox.mkdir()
+        (inbox / "previous").write_bytes(b"pending")
+        selected = ["manual", "favorite"]
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False, require_preview=True,
+                                   selections=[{"folder_name": slug, "portable": selected}])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["receipt"]["heroic_choices"], selected)
+        matches = json.loads(next(inbox.glob("matches-*.json")).read_bytes())
+        self.assertEqual(matches["games"], {"gog:1": {"match": "manual", "steamAppId": 22}})
+        collections = json.loads(next(inbox.glob("collections-*.json")).read_bytes())
+        self.assertEqual(collections["games"], {"gog:1": {"collections": [], "favorite": True}})
+        self.assertEqual(collections["collections"], [])
+        self.assertTrue((inbox / "previous").exists())
+        self.assertEqual((target.paths.all_settings_dir / slug / "downloads.json").read_bytes(), b"private local data")
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertEqual(list(inbox.iterdir()), [inbox / "previous"])
+
+    def test_heroic_rejects_corruption_legacy_settings_and_inbox_aliases(self):
+        source, target, slug, data = self._heroic_pair()
+        for sha, value in self.gh_server.blobs.items():
+            if b'decky-heroic-integration.matches' in value:
+                self.gh_server.blobs[sha] = b"corrupt"
+        self.assertIn("checksum", target.compute_diff("source")["error"])
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+        data["matches"]["version"] = 2
+        self.assertFalse(source.push_snapshot([], data)["ok"])
+        self.assertTrue(source.push_snapshot([], None)["ok"])
+        preview = target.compute_diff("source")
+        self.assertTrue(preview["ok"])
+        for folder in (slug, "Heroic Integration", ".decky-sync-heroic"):
+            remote = {"plugins": [{"folder_name": "other", "settings_folder": folder,
+                                    "settings_blobs": {"downloads.json": "bad"}}]}
+            with self.assertRaisesRegex(InstallError, "device-specific"):
+                apply_pull_plan(paths=target.paths, remote_snapshot=remote, trigger_restart=False,
+                                selections=[{"folder_name": "other", "import_settings": True}])
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+
+    def test_legacy_heroic_preview_never_downloads_raw_settings(self):
+        _, target = self._backup_pair()
+        prefix = "devices/old/plugins/"
+        slug = "decky-heroic-integration"
+        tree = [{"path": prefix + slug + "/settings/heroic_integration.db", "type": "blob", "sha": "old"}]
+        with patch.object(target.github, "get_blob_bytes") as download:
+            items = target.github._parse_plugins_tree(token="mock", owner="owner", repo="repo",
+                                                      tree=tree, plugins_prefix=prefix)
+        download.assert_not_called()
+        self.assertTrue(items[0]["heroic"])
+        self.assertFalse(items[0]["has_settings"])
+        self.assertFalse(items[0]["settings_blobs"])
+
+    def test_heroic_linked_inbox_fails_before_any_plugin_install(self):
+        _, target, slug, _ = self._heroic_pair()
+        (target.paths.all_settings_dir / ".decky-sync-heroic").symlink_to(target.paths.settings_dir)
+        result = target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": "Custom-Sideload-Tool", "install_plugin": True},
+            {"folder_name": slug, "portable": ["manual"]}])
+        self.assertFalse(result["ok"])
+        self.assertFalse((target.paths.plugins_dir / "Custom-Sideload-Tool").exists())
+        self.assertFalse(target.paths.rollback_archive_path.exists())
+
     def test_import_and_undo_protect_plugin_metadata(self) -> None:
         _, target = self._backup_pair()
         with patch("py_modules.installer._resolve_decky_user_ids", return_value=(1000, 1000)), \

@@ -1,20 +1,24 @@
 import React, { useState } from "react";
 import { DialogButton, DialogCheckbox, Focusable, ModalRoot } from "@decky/ui";
+import { canExportHeroic } from "../api";
 import type { ScannedPlugin } from "../types";
 
 interface PushOptionsModalProps {
   closeModal?: () => void;
   plugins: ScannedPlugin[];
   initialExcluded: string[];
-  onPushSelected: (excludedFolders: string[]) => void;
+  initialHeroic: boolean;
+  onPushSelected: (excludedFolders: string[], includeHeroic: boolean) => void;
 }
 
 export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
   closeModal,
   plugins,
   initialExcluded,
+  initialHeroic,
   onPushSelected,
 }) => {
+  const [includeHeroic, setIncludeHeroic] = useState(initialHeroic);
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set(initialExcluded));
 
   const togglePlugin = (folderName: string, included: boolean) => {
@@ -58,7 +62,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
             const extra = [
               `v${plugin.version}`,
               tag,
-              plugin.has_settings ? "Settings" : "No settings",
+              plugin.heroic ? "Device settings stay local" : plugin.has_settings ? "Settings" : "No settings",
               plugin.requires_root ? "Root" : "",
             ]
               .filter(Boolean)
@@ -80,6 +84,18 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
                   description={extra}
                   onChange={(checked) => togglePlugin(plugin.folder_name, checked)}
                 />
+                {plugin.heroic && isIncluded && (
+                  <DialogCheckbox
+                    controlled
+                    checked={includeHeroic}
+                    disabled={!includeHeroic && !canExportHeroic()}
+                    label="Include Heroic matches and collections"
+                    description={canExportHeroic()
+                      ? "Includes sync preferences, Favorites and Hidden games in the private vault."
+                      : "Load an updated Heroic Integration to include library data."}
+                    onChange={setIncludeHeroic}
+                  />
+                )}
               </div>
             );
           })}
@@ -89,7 +105,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
           <DialogButton
             onClick={() => {
               closeModal?.();
-              onPushSelected(Array.from(excluded));
+              onPushSelected(Array.from(excluded), includeHeroic && plugins.some(p => p.heroic && !excluded.has(p.folder_name)));
             }}
             style={{ flex: 2 }}
           >

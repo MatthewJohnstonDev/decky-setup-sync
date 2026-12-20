@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
+from . import portable
 from .config import (
     IMPORT_STATE_DIR,
     ROLLBACK_ARCHIVE,
@@ -643,13 +645,13 @@ def apply_pull_plan(
     active_items = [
         sel
         for sel in selections
-        if sel.get("install_plugin") or sel.get("import_settings") or sel.get("uninstall_local")
+        if sel.get("install_plugin") or sel.get("import_settings") or sel.get("uninstall_local") or sel.get("portable")
     ]
     # Each action is staged and applied separately, with one shared rollback backup.
     total_steps = 1 + 2 * sum(
         bool(sel.get(action))
         for sel in active_items
-        for action in ("install_plugin", "import_settings", "uninstall_local")
+        for action in ("install_plugin", "import_settings", "uninstall_local", "portable")
     )
     step = 0
 
@@ -659,6 +661,7 @@ def apply_pull_plan(
     staged_settings_meta: dict[str, dict[str, Any]] = {}
     uninstall_folders: list[str] = []
     imported_settings: list[str] = []
+    heroic_choices: list[str] = []
 
     rollback: ExitStack | None = None
     resources = ExitStack()
@@ -731,10 +734,38 @@ def apply_pull_plan(
                 step += 1
                 emit("staging", step, total_steps, f"Staged {folder_name}", folder_name)
 
+            if sel.get("portable"):
+                selected = sel["portable"]
+                if (heroic_choices or not remote.get("heroic") or not remote.get("portable")
+                        or not isinstance(selected, list) or any(c not in portable.CATEGORIES for c in selected)):
+                    raise InstallError("Invalid Heroic selection.")
+                # Never swap an active SQLite directory. Queue only the reviewed
+                # choices in a separate tree, preserving earlier pending jobs.
+                inbox = staged_settings_dir / portable.INBOX
+                _copy_tree(settings, portable.INBOX, inbox)
+                inbox.mkdir(exist_ok=True, mode=0o700)
+                inbox.chmod(0o700)
+                batch = secrets.token_hex(16)
+                for kind in portable.KINDS:
+                    doc = portable.select(kind, remote["portable"][kind], selected)
+                    if doc["games"]:
+                        with (inbox / f"{kind}-{batch}.json").open("xb") as stream:
+                            stream.write(portable.encode(doc))
+                        heroic_choices = selected
+                if not heroic_choices:
+                    raise InstallError("No Heroic choices available for this selection.")
+                affected_settings.append(portable.INBOX)
+                staged_settings_meta[portable.INBOX] = remote
+                step += 1
+                emit("staging", step, total_steps, "Staged Heroic choices", folder_name)
+
             if sel.get("import_settings"):
                 settings_folder = sanitize_folder_name(
                     str(remote.get("settings_folder") or folder_name)
                 )
+                if portable.protected_settings(settings_folder, folder_name, remote.get("package_name"),
+                                               remote.get("display_name")):
+                    raise InstallError("Heroic settings are device-specific. Import portable choices instead.")
                 if settings_folder.lower() in SELF_PLUGIN_NAMES:
                     raise InstallError(f"Cannot import Decky Sync settings: {settings_folder}")
                 settings_blobs = remote.get("settings_blobs") or {}
@@ -817,9 +848,11 @@ def apply_pull_plan(
             dest_s = settings / settings_folder
             apply_posix_ownership(src_s, requires_root=False, paths=paths, plugin=False)
             _replace_settings(src_s, dest_s, rollback=rollback)
-            imported_settings.append(settings_folder)
+            if settings_folder != portable.INBOX:
+                imported_settings.append(settings_folder)
             step = min(total_steps, step + 1)
-            emit("applying", step, total_steps, f"Applied settings for {settings_folder}", settings_folder)
+            message = "Queued Heroic choices" if settings_folder == portable.INBOX else f"Applied settings for {settings_folder}"
+            emit("applying", step, total_steps, message, settings_folder)
 
         receipt = {
             "completed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -828,6 +861,7 @@ def apply_pull_plan(
             "source_display_name": remote_device.get("display_name") or remote_device_id,
             "installed_plugins": installed_plugins,
             "imported_settings": imported_settings,
+            "heroic_choices": heroic_choices,
             "uninstalled_plugins": uninstalled_plugins,
             "acknowledged": False,
         }

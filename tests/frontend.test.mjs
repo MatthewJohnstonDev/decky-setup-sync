@@ -144,3 +144,17 @@ test("device picker distinguishes identical names using the vault folder ID", ()
   assert.match(remoteDeviceLabel(first, [first, second]), /^steam-deck-lcd-123 /);
   assert.match(remoteDeviceLabel(second, [first, second]), /^steam-deck-lcd-456 /);
 });
+
+test("Heroic-only imports are actionable and independent from plugin and raw settings", () => {
+  const item = {...SAMPLE_ITEMS[0], folder_name: "decky-heroic-integration", heroic: true,
+    default_install_plugin: false, default_import_settings: false, has_remote_settings: false,
+    portable_counts: { manual: 1, favorite: 3, hidden: 2 }, portable_defaults: ["manual", "favorite"]};
+  const selection = buildDefaultSelections([item]);
+  const hero = selection[item.folder_name];
+  assert.deepEqual(hero.portable, ["manual", "favorite"]);
+  assert.match(formatSettingsDiffDetails(item), /local decisions/);
+  assert.equal(summarizePullPlan([item], selection).hasActions, true);
+  assert.match(summarizePullPlan([item], selection).summaryText, /2 Heroic categories/);
+  hero.portable = [];
+  assert.equal(summarizePullPlan([item], selection).hasActions, false);
+});
