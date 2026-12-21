@@ -56,53 +56,49 @@ export function automaticBackupLabel(
   nowMs = Date.now()
 ): string {
   if (!status.automatic.enabled) return "Off";
-  if (status.next_check === null) {
-    return [status.backup_message, "Next check when Quick Access closes"].filter(Boolean).join(" ");
-  }
-  const minutes = Math.ceil((status.next_check * 1000 - nowMs) / 60000);
-  if (minutes <= 0) return status.backup_message || "Backup pending";
-  const hours = Math.floor(minutes / 60);
-  const time = [hours && `${hours}h`, minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(" ");
-  const next = status.automatic.trigger === "both" ? `On Quick Access close or in ${time}` : `Next check in ${time}`;
+  const next = nextCheckLabel(status, nowMs);
+  if (!next) return status.backup_message || "Backup pending";
   return [status.backup_message, next].filter(Boolean).join(" ");
 }
 
-export function remoteDeviceLabel(device: DeviceManifest, devices: DeviceManifest[]): string {
+/** When the next automatic check runs, or an empty string when one is due now. */
+export function nextCheckLabel(
+  { automatic, next_check }: Pick<PluginStatus, "automatic" | "next_check">,
+  nowMs = Date.now()
+): string {
+  if (next_check === null) return "Next check when Quick Access closes";
+  const minutes = Math.ceil((next_check * 1000 - nowMs) / 60000);
+  if (minutes <= 0) return "";
+  const hours = Math.floor(minutes / 60);
+  const time = [hours && `${hours}h`, minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(" ");
+  return automatic.trigger === "both" ? `On Quick Access close or in ${time}` : `Next check in ${time}`;
+}
+
+/** Local time that reads quickly in a list: "Today, 17:42". */
+export function backupDateLabel(date: string, nowMs = Date.now()): string {
+  const then = new Date(date);
+  if (Number.isNaN(then.getTime())) return "Unknown date";
+  const now = new Date(nowMs);
+  const time = then.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const day = then.toDateString() === now.toDateString() ? "Today"
+    : then.toDateString() === yesterday.toDateString() ? "Yesterday"
+    : then.toLocaleDateString([], {
+      day: "numeric", month: "short", ...(then.getFullYear() !== now.getFullYear() && { year: "numeric" }),
+    });
+  return `${day}, ${time}`;
+}
+
+/** Devices with the same name are told apart by their vault folder. */
+export function remoteDeviceName(device: DeviceManifest, devices: DeviceManifest[]): string {
   const duplicate = devices.some(
     (other) => other.device_id !== device.device_id && other.display_name === device.display_name
   );
-  const name = duplicate ? device.device_id : device.display_name;
-  return `${name} (${device.plugin_count} plugins · ${formatRelativeTime(device.last_pushed_at)})`;
+  return duplicate ? device.device_id : device.display_name;
 }
 
-export function getStatusLabel(status: DiffStatus): string {
-  switch (status) {
-    case "missing_locally":
-      return "Missing Locally";
-    case "version_mismatch":
-      return "Version Mismatch";
-    case "settings_differ":
-      return "Settings Differ";
-    case "local_only":
-      return "Local Only";
-    case "identical":
-      return "Identical";
-  }
-}
-
-export function getStatusColor(status: DiffStatus): string {
-  switch (status) {
-    case "missing_locally":
-      return "#66c0f4";
-    case "version_mismatch":
-      return "#f59e0b";
-    case "settings_differ":
-      return "#38bdf8";
-    case "local_only":
-      return "#a78bfa";
-    case "identical":
-      return "#4ade80";
-  }
+export function isHandheld(hardware: string): boolean {
+  return /jupiter|galileo|steam deck|ally|legion go|claw|ayaneo|gpd|onexplayer|loki/i.test(hardware);
 }
 
 export function buildDefaultSelections(items: DiffItem[]): Record<string, PullSelection> {
@@ -239,4 +235,83 @@ export function formatSettingsDiffDetails(item: DiffItem): string {
     parts.push(`-${removed.length} local extra`);
   }
   return parts.join(" · ");
+}
+
+/** Negative when the source version is older than the local one, NaN when they can't be compared. */
+function compareVersions(source: string, local: string): number {
+  const [a, b] = [source, local].map(v => /^v?(\d+(?:\.\d+)*)$/.exec(v)?.[1].split(".").map(Number));
+  if (!a || !b) return NaN;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const difference = (a[i] ?? 0) - (b[i] ?? 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+export function installAction({ status, local_version, remote_version }: DiffItem) {
+  if (status === "missing_locally") return "Install";
+  if (status !== "version_mismatch") return "Reinstall";
+  const order = compareVersions(remote_version ?? "", local_version ?? "");
+  return order < 0 ? "Downgrade" : order > 0 ? "Update" : "Switch";
+}
+
+/** One line that says how a plugin differs from this device. */
+export function describeDiffItem(item: DiffItem): string {
+  switch (item.status) {
+    case "missing_locally":
+      return `Not installed · v${item.remote_version}`;
+    case "version_mismatch":
+      return `${installAction(item)} from v${item.local_version} to v${item.remote_version}`;
+    case "settings_differ":
+      return item.heroic ? `Same version · v${item.local_version}` : `Settings differ · ${formatSettingsDiffDetails(item)}`;
+    case "identical":
+      return `Matches this device · v${item.local_version}`;
+    case "local_only":
+      return `Only on this device · v${item.local_version}`;
+  }
+}
+
+export function backupFrequency({ automatic: prefs }: PluginStatus): string {
+  if (!prefs.enabled) return "Off";
+  if (prefs.trigger === "qam") return "On menu close";
+  const interval = prefs.interval_hours === 24 ? "Daily" :
+    prefs.interval_hours === 168 ? "Weekly" : `Every ${prefs.interval_hours}h`;
+  return prefs.trigger === "both" ? `${interval} + menu close` : interval;
+}
+
+export function backupHealth(status: PluginStatus, now = Date.now()) {
+  const linked = status.authenticated && status.repo_configured;
+  const last = Date.parse(status.last_pushed_at) || 0;
+  const checked = Math.max(last, status.last_checked * 1000 || 0);
+  const changed = (Date.parse(status.last_operation?.completed_at ?? "") || 0) > checked;
+  const attention = status.backup_failed || status.last_backup_warnings > 0;
+  const message = status.backup_message;
+  const running = message === "Automatic backup in progress…";
+  const waiting = message === "Waiting for external power.";
+  const title = !linked ? (status.authenticated ? "Choose a private vault" : "Connect GitHub")
+    : running ? "Backing up…" : attention ? "Needs your attention"
+    : waiting ? "Waiting for external power" : changed ? "Local files changed"
+    : !last ? "Vault connected" : status.automatic.enabled ? "Up to date" : "Backed up";
+  const lastBackup = last ? "Last backup " + formatRelativeTime(status.last_pushed_at, now) : "No backups yet";
+  const detail = linked && checked > last && !changed && !attention && !waiting && !running && status.automatic.enabled
+    ? "Checked " + formatRelativeTime(new Date(checked).toISOString(), now) : lastBackup;
+  const warning = status.backup_failed ? message :
+    status.last_backup_warnings ? "The last backup skipped some files. Review your selections." : "";
+  return { title, detail, lastBackup, linked, attention, warning, running, review: status.backup_review,
+    healthy: linked && !!last && !attention && !running && !waiting && !changed };
+}
+
+export function undoLabel(status: PluginStatus) {
+  const operation = status.last_operation;
+  if (operation?.action !== "pull") return "Undo Last Import or Restore";
+  if (operation.source_revision) return "Undo Last Restore";
+  return "Undo Last Import";
+}
+
+export function undoSource(status: PluginStatus) {
+  const operation = status.last_operation;
+  if (operation?.action !== "pull") return "Offline snapshot";
+  return [operation.source_revision ? "Version " + operation.source_revision.slice(0, 8)
+    : operation.source_display_name || operation.source_device_id,
+    operation.completed_at && formatRelativeTime(operation.completed_at)].filter(Boolean).join(" · ");
 }

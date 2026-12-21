@@ -2,6 +2,13 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.7.0
+
+- Add a full-screen Decky Sync interface with **Home**, **History** and **Settings** tabs (switch tabs with L1/R1). **Home** shows backup health, missing-plugin review prompts and other devices in the vault; **History** lists earlier backups alongside offline Undo; **Settings** groups plugin selection, automatic backups, GitHub vault setup and device identity.
+- Slim down the Quick Access panel to backup status, **Open Decky Sync**, **Back Up Now** and Undo, staying in sync with the full-screen interface.
+- Redesign the import and restore wizard into a compact, controller-friendly two-step flow that lists changed plugins first, marks downgrades clearly, collapses matching plugins, and highlights risky items in the review step.
+- Separate the last automatic check time from the last uploaded backup so unchanged devices show as up to date, and list missing plugin names directly in the Home review banner when an automatic backup pauses for confirmation.
+
 ## v1.6.0
 
 - Opt each device into automatic backups on a schedule, when Quick Access closes, or both. Checks run on external power by default, skip unchanged content, retry with backoff and notify once per failure streak. Automatic backups never overwrite a device folder changed elsewhere or confirm a removed plugin. Run a manual backup for those cases.

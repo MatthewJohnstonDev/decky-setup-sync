@@ -34,6 +34,13 @@ export interface PluginStatus {
   automatic: AutomaticBackupSettings;
   next_check: number | null;
   backup_message: string;
+  backup_failed: boolean;
+  backup_review: boolean;
+  missing_plugins: string[];
+  last_checked: number;
+  last_backup_count: number | null;
+  last_backup_warnings: number;
+  last_operation: Pick<PullReceipt, "action" | "completed_at" | "source_device_id" | "source_display_name" | "source_revision"> | null;
   device_id: string;
   display_name: string;
   hardware_product: string;

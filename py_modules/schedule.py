@@ -69,3 +69,10 @@ def external_power(root: Path = Path("/sys/class/power_supply")) -> bool:
 
 class BackupDeferred(Exception):
     """An actionable, safe-to-display reason for leaving the vault untouched."""
+
+    def __init__(self, message: str, *, review: bool = False, missing: list[str] | None = None):
+        super().__init__(message)
+        # A manual backup would replace something in the vault, so ask before running one.
+        self.review = review
+        # Keep folder names out of notifications. Only the local review UI needs them.
+        self.missing = missing or []

@@ -2,8 +2,10 @@ import React from "react";
 import { addEventListener, definePlugin, removeEventListener, routerHook, toaster } from "@decky/api";
 import { getGamepadNavigationTrees, SideMenu, staticClasses } from "@decky/ui";
 import { FaSyncAlt } from "react-icons/fa";
-import { acknowledgePullReceipt, getStatus, PULL_WIZARD_ROUTE, quickAccessClosed, submitAutomaticHeroic } from "./api";
+import { acknowledgePullReceipt, getStatus, DASHBOARD_ROUTE, PULL_WIZARD_ROUTE, quickAccessClosed, submitAutomaticHeroic } from "./api";
 import { PullWizardPage } from "./components/PullWizardPage";
+import { Dashboard } from "./components/Dashboard";
+import { createSyncSession } from "./components/useSync";
 import { QuickAccessPanel } from "./components/QuickAccessPanel";
 import type { PluginStatus } from "./types";
 import { watchQuickAccess } from "./utils/quickAccess";
@@ -38,6 +40,9 @@ export default definePlugin(() => {
       stopWatching = undefined;
     }
   };
+
+  const session = createSyncSession(configureHook);
+  routerHook.addRoute(DASHBOARD_ROUTE, () => <Dashboard session={session} />);
 
   const heroic = addEventListener<[string]>("automatic_heroic", (id) => {
     submitAutomaticHeroic(id).catch(() => {});
@@ -79,13 +84,14 @@ export default definePlugin(() => {
   return {
     name: "Decky Sync",
     titleView: <div className={staticClasses.Title}>Decky Sync</div>,
-    content: <QuickAccessPanel onStatus={configureHook} />,
+    content: <QuickAccessPanel session={session} />,
     icon: <FaSyncAlt />,
     onDismount() {
       disposed = true;
       stopWatching?.();
       removeEventListener("automatic_heroic", heroic);
       removeEventListener("automatic_notice", notice);
+      routerHook.removeRoute(DASHBOARD_ROUTE);
       routerHook.removeRoute(PULL_WIZARD_ROUTE);
     },
   };

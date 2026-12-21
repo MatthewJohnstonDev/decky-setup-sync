@@ -1,4 +1,5 @@
 import { call } from "@decky/api";
+import { Navigation } from "@decky/ui";
 import type {
   BackupHistoryPage,
   BackupVersion,
@@ -14,6 +15,7 @@ import type {
   ScannedPlugin,
 } from "./types";
 
+export const DASHBOARD_ROUTE = "/decky-sync/dashboard";
 export const PULL_WIZARD_ROUTE = "/decky-sync/pull";
 
 export const pullWizardState: {
@@ -22,6 +24,15 @@ export const pullWizardState: {
 } = {
   selectedRemoteDeviceId: "",
 };
+
+// Steam unmounts the dashboard while the wizard is open. Remember where to return.
+export const dashboardState = { tab: "home", vault: "", devices: null as DeviceManifest[] | null };
+
+export function openWizard(deviceId: string, backup?: BackupVersion) {
+  pullWizardState.selectedRemoteDeviceId = deviceId;
+  pullWizardState.backup = backup;
+  Navigation.Navigate(PULL_WIZARD_ROUTE);
+}
 
 export async function getStatus(): Promise<PluginStatus> {
   return call<[], PluginStatus>("get_status");

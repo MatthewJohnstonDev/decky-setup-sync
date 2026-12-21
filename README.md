@@ -4,7 +4,7 @@
 [![CI and Release](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-setup-sync/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your installed plugins and configurations into per-device folders inside a **private GitHub repository**, and lets you selectively pull setups across devices through an interactive, controller-friendly **Diff & Import Wizard**.
+A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your installed plugins and configurations into per-device folders inside a **private GitHub repository**, and lets you selectively pull setups across devices through an interactive, controller-friendly **import wizard**.
 
 > [!NOTE]
 > **Early development:** This plugin started out as a personal project for my own setup, so expect some rough edges and a bit of jank in places. It has not yet been tested across a wide variety of SteamOS devices, screen resolutions, or Linux gaming distros (such as Bazzite). If you hit layout quirks or bugs on your setup, feel free to open an [issue](https://github.com/MatthewJohnstonDev/decky-setup-sync/issues).
@@ -18,7 +18,8 @@ A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your ins
   - **Sideloaded / Custom Plugins**: Automatically re-packed from `$DECKY_HOME/plugins/<plugin>/` into a `plugin.zip` archive in the device's vault folder.
 - **Zero External CLI Dependencies**: Built purely on Python 3.11+'s standard library HTTPS stack and GitHub's REST + Git Data Trees API—no `git` binary required on SteamOS's immutable root filesystem.
 - **GitHub Sign-in**: Use OAuth Device Flow with a Device Flow-enabled GitHub OAuth App, or paste or import a personal access token directly on the Deck.
-- **Full-Screen Controller-Friendly Pull Wizard**: Compares a remote device snapshot against your local device into 5 clear groups (*Missing Locally*, *Version Mismatch*, *Settings Differ*, *Local Only*, and *Identical*), with independent toggles for installing/matching versions and importing settings.
+- **Full-Screen Interface**: **Home** shows whether this device is backed up and which devices you can import from. **History** holds earlier backups and Undo. **Settings** covers plugin selection, automatic backups, the vault and the device's identity. Switch tabs with L1/R1. Quick Access keeps the backup status, **Back Up Now** and Undo.
+- **Controller-Friendly Import Wizard**: Compares another device's backup with this one and lists plugins that are missing, have a different version or have different settings. Install plugins and import settings independently. Downgrades are marked. Plugins found only on this device stay unless you choose to remove them.
 - **Hardware Mismatch Protection**: Hardware-sensitive plugins (Battery Tracker, PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
 - **Pre-Pull Rollback Snapshot**: Before applying an import, Decky Sync saves the affected files in `$DECKY_HOME/plugins/.decky-sync/local-rollback.tar.gz`. It restores them if the import fails and offers one-click offline Undo after success.
 
@@ -38,7 +39,7 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 
 ## Setup
 
-1. Open **Decky Sync** in Quick Access and select **Connect GitHub**.
+1. Open **Decky Sync** in Quick Access, select **Set Up Decky Sync**, then **Connect GitHub**.
 2. **OAuth App:** Enter the client ID of a GitHub OAuth App with Device Flow enabled, generate a device code, and scan the QR code to enter it on GitHub. After signing in, create or link your private vault.
 3. **Paste / File:** Paste a personal access token directly on the Deck, or import a token file such as `~/Downloads/decky-sync-token.txt`. Decky Sync creates or links your private vault.
 
@@ -46,19 +47,19 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 
 Decky Sync is a per-device **backup and import/export tool** backed by a private GitHub repository:
 
-- **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Rename Device Identity** to change the **Device Folder ID** on one before backing up again.
-- Select **Back Up Now** under **Backup This Device** to upload your plugins and settings to `devices/<this-device>/` using your saved exclusions.
-- Open **Backup This Device → Backup History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the Device Folder ID changes which history you see.
-- **Import From Another Device**: Pick any other device folder in your vault and use the full-screen Diff & Import Wizard to selectively install plugins and/or import settings.
+- **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Settings → Device name and folder** to change the **Device Folder ID** on one before backing up again.
+- Select **Back Up Now** in Quick Access, or press **X** in the full-screen interface, to upload your plugins and settings to `devices/<this-device>/` using your saved exclusions.
+- Open **History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the Device Folder ID changes which history you see.
+- **Import from another device**: Pick any other device on **Home** and use the import wizard to selectively install plugins and/or import settings.
 
 If another device finishes a backup while yours is uploading, Decky Sync retries up to twice
 using the latest vault revision. If a different backup changed the same device folder, Decky Sync
-keeps that backup and stops. Check **Rename Device Identity → Device Folder ID** on both devices
+keeps that backup and stops. Check **Settings → Device name and folder** on both devices
 before retrying. Each device needs its own ID.
 
 The wizard compares saved file hashes and shows counts of new, changed and local-only settings files.
 It downloads selected settings when you apply the import. Battery Tracker stays visible but unchecked
-on different hardware, including when you use Recommended Defaults with an older backup.
+on different hardware, including when you press **Y** (Recommended) with an older backup.
 Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops
 the import before any local files change.
 
@@ -70,10 +71,10 @@ Only use a vault whose writers you trust. Anyone who can read it can see backed-
 
 ## Restore an earlier backup
 
-1. Open **Backup History** and choose a version. Use **Older** and **Newer** to browse more backups.
+1. Open **History** and choose a version. Use **Older** and **Newer** to browse more backups.
 2. In the wizard, choose the plugins and settings to restore. **Uncheck All** lets you start with an empty selection.
-3. Choose **Review Changes**, check the date and version ID, then select **Restore & Restart Decky Loader**.
-4. To reverse the last restore, open **Safety & Options → Undo Last Import or Restore**. Undo works offline and covers local plugin and settings files. It cannot reverse Heroic choices already applied to Steam.
+3. Choose **Review Changes**, check the date and version ID, then select **Restore & Restart Decky**.
+4. To reverse the last restore, choose **Undo Last Restore** in Quick Access or **History**. Undo works offline and covers local plugin and settings files. It cannot reverse Heroic choices already applied to Steam.
 
 Restoring uses the reviewed version even if another backup arrives. It leaves the vault history intact.
 Future automatic backups can save the restored files as a new version. Older Store plugins still need
@@ -81,7 +82,7 @@ their original verified downloads to be available.
 
 ## Automatic Backups
 
-Open **Backup This Device → Automatic Backups** after linking a private vault. Automatic backups are off by default.
+Open **Settings → Automatic backups** after linking a private vault. Automatic backups are off by default.
 Enable them on this device and choose when to check.
 
 | Trigger | Behavior |
@@ -98,20 +99,20 @@ unchanged scheduled backups. Any successful upload restarts the schedule interva
   count as plugged in. Decky Sync checks for overdue work within a minute of waking while Decky is running.
   Quick Access can stay closed.
 - Automatic backups use your saved exclusions. **New plugins and their settings are included unless excluded.**
-  Settings can contain secrets. To change the selection, use **Choose Plugins to Backup…** before enabling automatic backups.
+  Settings can contain secrets. To change the selection, use **Settings → Plugins to back up** before enabling automatic backups.
   Heroic matches and collections still require explicit opt-in and a fresh export from Heroic Integration.
-- By default, unchanged files cause no commit. **Last Backup** shows the last upload. A scheduled check advances the timer
+- By default, unchanged files cause no commit. **Last backup** shows the last upload and **Checked** shows the last check. A scheduled check advances the timer
   even if nothing changed. You can enable success notifications. Failure notifications are on by default.
 - If the network, store catalog or Heroic export is unavailable, Decky Sync retries after 5 minutes,
   doubling the delay up to an hour. It alerts you once per failure streak. Open Quick Access for the latest reason.
-  If a previously backed-up plugin or all its settings disappear, review the change and run a manual backup
+  If a previously backed-up plugin or all its settings disappear, Decky Sync names it on **Home**. Choose **Review Backup**
   to confirm the removal. Check unexpected folder conflicts before backing up manually.
 - Signing out, changing vaults or changing the Device Folder ID turns scheduling off. Enable it again for the new destination.
 
 ## Heroic Integration
 
 Install [Decky Sync v1.5.0](https://github.com/MatthewJohnstonDev/decky-setup-sync/releases/tag/v1.5.0) on both devices. Decky Sync excludes itself from backups.
-With [Heroic Integration Alpha 9](https://github.com/MatthewJohnstonDev/decky-heroic-integration/releases/tag/v0.1.0-alpha.9) or a compatible newer version loaded, open **Choose Plugins to Backup…**, include Heroic Integration
+With [Heroic Integration Alpha 9](https://github.com/MatthewJohnstonDev/decky-heroic-integration/releases/tag/v0.1.0-alpha.9) or a compatible newer version loaded, open **Settings → Plugins to back up**, include Heroic Integration
 and check **Include Heroic matches and collections**. This is opt-in. Quick backups remember your choice.
 The export includes Favorites and Hidden games, which are visible to anyone who can read your private vault.
 If an opted-in export fails, reload Heroic Integration or resolve duplicate shortcuts before retrying.
@@ -123,7 +124,7 @@ import, including older vault snapshots containing SQLite databases and download
 history is unchanged. Make a fresh backup to enable the portable options.
 
 On the other device, review the Heroic categories independently of plugin installation.
-Source counts include existing choices. Recommended Defaults selects categories with additional data,
+Source counts include existing choices. The recommended selection includes categories with additional data,
 except Hidden. When the local library cannot be compared, all available categories except Hidden are
 offered by default. A compatible Heroic Integration merges queued choices after restart.
 Local manual decisions and explicit sync preferences take priority. Collection memberships wait

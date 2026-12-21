@@ -359,6 +359,8 @@ class ConfigStore:
             "repo_private_verified": False,
             "oauth_client_id": DEFAULT_GITHUB_CLIENT_ID,
             "last_pushed_at": "",
+            "last_backup_count": None,
+            "last_backup_warnings": 0,
             "device_digest": "",
             "excluded_plugins": [],
             "include_heroic": False,
@@ -444,6 +446,8 @@ class ConfigStore:
             "repo_private_verified",
             "oauth_client_id",
             "last_pushed_at",
+            "last_backup_count",
+            "last_backup_warnings",
             "device_digest",
             "excluded_plugins",
             "include_heroic",
@@ -462,6 +466,8 @@ class ConfigStore:
                 cfg["backup_state"] = {}
         if previous != tuple(cfg[k] for k in destination):
             cfg["last_pushed_at"] = ""
+            cfg["last_backup_count"] = None
+            cfg["last_backup_warnings"] = 0
             cfg["device_digest"] = ""
             cfg["backup_state"] = {}
             cfg["automatic"]["enabled"] = False
@@ -514,6 +520,13 @@ class ConfigStore:
         auth = self.load_auth()
         receipt = read_json_file(self.paths.receipt_path, None)
         pending_receipt = receipt if isinstance(receipt, dict) and not receipt.get("acknowledged", False) else None
+        state = cfg["backup_state"]
+        missing = state.get("missing")
+        last_operation = None
+        if isinstance(receipt, dict):
+            last_operation = {key: receipt[key] for key in (
+                "action", "completed_at", "source_display_name", "source_device_id", "source_revision",
+            ) if isinstance(receipt.get(key), str)}
         repo_configured = bool(cfg["repo_owner"] and cfg["repo_name"] and cfg["repo_private_verified"])
         return {
             "device_id": cfg["device_id"],
@@ -526,7 +539,14 @@ class ConfigStore:
             "include_heroic": cfg["include_heroic"] is True,
             "automatic": cfg["automatic"],
             "next_check": schedule.next_check(cfg),
-            "backup_message": cfg["backup_state"].get("message", ""),
+            "backup_message": state.get("message", ""),
+            "backup_failed": bool(state.get("failures")),
+            "backup_review": bool(state.get("review")),
+            "missing_plugins": [p for p in missing if isinstance(p, str)] if isinstance(missing, list) else [],
+            "last_checked": state.get("observed_at", state.get("checked_at", 0)),
+            "last_backup_count": cfg["last_backup_count"],
+            "last_backup_warnings": cfg["last_backup_warnings"],
+            "last_operation": last_operation,
             "authenticated": bool(auth["access_token"]),
             "username": auth["username"],
             "auth_mode": auth["auth_mode"],

@@ -99,7 +99,9 @@ Other notes:
   introduced, and refuse to run without it. `@decky/api` stays at 1.1.x on purpose (recorded in `package.json` →
   `decky.policy`).
 - **Layout:**
-  - `src/components/`: `QuickAccessPanel`, `PullWizardPage`, `AuthModal`, `PushOptionsModal`.
+  - `src/components/`: `QuickAccessPanel`, the full-screen `Dashboard` (`HomeTab`, `HistoryTab`, `SettingsTab`),
+    `PullWizardPage` and the modals. `useSync.tsx` holds the status that Quick Access and the dashboard share, and runs
+    backups and Undo. Full-screen styles are in `styles.tsx`.
   - `src/api.ts`.
   - `py_modules/`: `github_client.py` GitHub REST and Git Data API, `scanner.py`, `packager.py`, `differ.py`,
     `installer.py`, `config.py`.

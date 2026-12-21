@@ -274,6 +274,8 @@ class DeckySyncService:
             if self.config.load_config() != cfg or not self.config.load_auth()["access_token"]:
                 return None
             self._automatic_running = True
+            review = False
+            missing: list[str] = []
             try:
                 heroic = export_heroic() if cfg["include_heroic"] else None
                 if cfg["include_heroic"] and not heroic:
@@ -286,6 +288,7 @@ class DeckySyncService:
                 message = "No plugins found. Review backup selections."
             except schedule.BackupDeferred as exc:
                 message = str(exc)
+                review, missing = exc.review, exc.missing
             except (GitHubAuthError, PrivateRepoRequiredError):
                 message = "Check GitHub sign-in and private vault access."
             except GitHubError:
@@ -299,6 +302,8 @@ class DeckySyncService:
                 delay = min(3600, 300 * 2 ** min(failures, 4))
                 self.config.record_backup(cfg, {"backup_state": {
                     **cfg["backup_state"],
+                    "review": review,
+                    "missing": missing,
                     "failures": failures + 1, "retry_at": int(time.time()) + delay, "message": message,
                 }})
                 if not failures and prefs["notify_failure"]:
@@ -374,7 +379,10 @@ class DeckySyncService:
             checked_at = cfg["backup_state"].get("checked_at", 0) if qam_only else int(time.time())
             self.config.record_backup(cfg, {
                 "device_digest": push_res["device_digest"],
-                "backup_state": {"checked_at": checked_at, "message": "No changes found."},
+                # Menu checks count for the UI but must not move a scheduled deadline.
+                "backup_state": {"checked_at": checked_at, "observed_at": int(time.time()),
+                                 "message": "No changes found."},
+                "last_backup_count": packaged["included_count"],
             })
             return {"ok": True, "unchanged": True}
         self.config.record_backup(
@@ -382,6 +390,8 @@ class DeckySyncService:
                 "backup_state": {},
                 "device_digest": push_res["device_digest"],
                 "last_pushed_at": manifest["last_pushed_at"],
+                "last_backup_count": packaged["included_count"],
+                "last_backup_warnings": len(packaged["warnings"]),
                 "excluded_plugins": effective_excluded,
                 "include_heroic": heroic is not None,
                 "repo_private_verified": True,
@@ -428,7 +438,7 @@ class DeckySyncService:
             else:
                 history = self._history
                 if not history or history.device != key or cursor != history.next_cursor:
-                    raise GitHubError("Backup history changed. Reopen Backup History.")
+                    raise GitHubError("Backup history changed. Reopen History.")
             # Start the next page at the first unseen commit, even if newer backups arrive.
             rows = self.github.list_device_versions(
                 token=token, owner=cfg["repo_owner"], repo=cfg["repo_name"],
@@ -458,7 +468,7 @@ class DeckySyncService:
                 history = self._history
                 if (remote_device_id != cfg["device_id"] or not history or history.device != key
                         or not isinstance(revision, str) or revision not in history.trees):
-                    raise GitHubError("Select a version from this device’s Backup History again.")
+                    raise GitHubError("Select a version from this device’s History again.")
                 tree = history.trees[revision]
             snapshot = self.github.fetch_remote_device_snapshot(
                 token=token,
@@ -501,7 +511,7 @@ class DeckySyncService:
             cfg = self.config.load_config()
             preview = self._preview
             if revision is not None and remote_device_id != cfg["device_id"]:
-                raise InstallError("The device changed. Reopen Backup History.")
+                raise InstallError("The device changed. Reopen History.")
             if preview and preview[:2] == (self._device_key(cfg, remote_device_id), revision):
                 self.github.assert_private_repo(token, cfg["repo_owner"], cfg["repo_name"])
                 snapshot = preview[2]

@@ -4,16 +4,9 @@ import {
   DialogCheckbox,
   Focusable,
   NavEntryPositionPreferences,
-  Navigation,
   ProgressBarWithInfo,
 } from "@decky/ui";
-import {
-  FaArrowLeft,
-  FaCheckCircle,
-  FaCloudDownloadAlt,
-  FaExclamationTriangle,
-  FaShieldAlt,
-} from "react-icons/fa";
+import { FiAlertTriangle, FiArrowRight, FiCheckCircle, FiCheckSquare, FiShield, FiSquare } from "react-icons/fi";
 import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
 import type { DeviceDiffResponse, DiffItem, HeroicChoice, PullProgress, PullSelection } from "../types";
 import {
@@ -21,16 +14,18 @@ import {
   buildDefaultSelections,
   DIFF_GROUP_ORDER,
   HEROIC_LABELS,
-  formatRelativeTime,
+  describeDiffItem,
   formatSettingsDiffDetails,
-  getStatusColor,
-  getStatusLabel,
   groupDiffItems,
+  installAction,
   summarizePullPlan,
 } from "../utils/syncHelpers";
 import { InlineSpinner } from "./InlineSpinner";
+import { Styles } from "./styles";
 
 type WizardStep = "select" | "review" | "apply";
+
+const NOTHING = { install_plugin: false, import_settings: false, uninstall_local: false };
 
 export const PullWizardPage: React.FC = () => {
   const [{ selectedRemoteDeviceId: remoteDeviceId, backup }] = useState(() => ({ ...pullWizardState }));
@@ -46,7 +41,7 @@ export const PullWizardPage: React.FC = () => {
 
   const loadDiff = useCallback(async () => {
     if (!remoteDeviceId) {
-      setError("No remote device selected. Open Decky Sync in Quick Access first.");
+      setError("No remote device selected. Open Decky Sync and choose a device first.");
       setLoading(false);
       return;
     }
@@ -110,12 +105,7 @@ export const PullWizardPage: React.FC = () => {
     patch: Partial<PullSelection>
   ) => {
     setSelections((prev) => {
-      const current = prev[folderName] || {
-        folder_name: folderName,
-        install_plugin: false,
-        import_settings: false,
-        uninstall_local: false,
-      };
+      const current = prev[folderName] ?? { ...NOTHING, folder_name: folderName };
       return {
         ...prev,
         [folderName]: { ...current, ...patch },
@@ -130,12 +120,7 @@ export const PullWizardPage: React.FC = () => {
   const clearAllSelections = () => {
     const empty: Record<string, PullSelection> = {};
     for (const item of items) {
-      empty[item.folder_name] = {
-        folder_name: item.folder_name,
-        install_plugin: false,
-        import_settings: false,
-        uninstall_local: false,
-      };
+      empty[item.folder_name] = { ...NOTHING, folder_name: item.folder_name };
     }
     setSelections(empty);
   };
@@ -161,524 +146,210 @@ export const PullWizardPage: React.FC = () => {
     }
   };
 
+  const toggle = (label: string, checked: boolean, onChange: (checked: boolean) => void) => (
+    <DialogButton className="dks-toggle" aria-pressed={checked} onClick={() => onChange(!checked)}
+      onOKActionDescription={checked ? "Deselect" : "Select"}>
+      {checked ? <FiCheckSquare size={18} /> : <FiSquare size={18} />} {label}
+    </DialogButton>
+  );
+
   const renderPluginRow = (item: DiffItem) => {
-    const sel = selections[item.folder_name] || {
-      folder_name: item.folder_name,
-      install_plugin: false,
-      import_settings: false,
-      uninstall_local: false,
-    };
-    const badgeColor = getStatusColor(item.status);
-    const version = `${backup ? "Backup" : "Remote"} v${item.remote_version}`;
-    const versionText =
-      item.status === "missing_locally"
-        ? version
-        : item.status === "local_only"
-        ? `Local v${item.local_version}`
-        : `Local v${item.local_version} → ${version}`;
+    const sel = selections[item.folder_name] ?? { ...NOTHING, folder_name: item.folder_name };
+    const update = (patch: Partial<PullSelection>) => updateSelection(item.folder_name, patch);
+    const local = item.status === "local_only";
+    const settingsNote = item.heroic || (item.has_remote_settings && item.settings_diff.differs && item.status !== "settings_differ")
+      ? (item.heroic ? "" : "Settings ") + formatSettingsDiffDetails(item) : "";
+    const downgrade = installAction(item) === "Downgrade";
+    const choices = (Object.keys(HEROIC_LABELS) as HeroicChoice[]).filter(key => item.portable_counts?.[key]);
 
     return (
-      <div
-        key={item.folder_name}
-        style={{
-          background: "rgba(255,255,255,0.04)",
-          border: "1px solid rgba(255,255,255,0.08)",
-          borderRadius: "8px",
-          padding: "12px 14px",
-          marginBottom: "10px",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "8px",
-          }}
-        >
+      <div key={item.folder_name} className="dks-plugin">
+        <Focusable flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
+          className={"dks-row" + (local || item.heroic ? " is-single" : "")}>
           <div>
-            <span style={{ fontSize: "16px", fontWeight: 700, marginRight: "10px" }}>
-              {item.display_name}
-            </span>
-            <span
-              style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                color: badgeColor,
-                background: "rgba(255,255,255,0.07)",
-                padding: "2px 8px",
-                borderRadius: "999px",
-                marginRight: "8px",
-              }}
-            >
-              {getStatusLabel(item.status)}
-            </span>
-            <span style={{ fontSize: "11px", color: "#9ca3af" }}>
-              {item.source_type === "store" ? "Store" : "Sideloaded"}
-              {item.requires_root ? " · Root" : ""}
-              {` · ${versionText}`}
-            </span>
+            <strong>{item.display_name}</strong>
+            {item.source_type !== "store" && <span className="dks-tag">Sideloaded</span>}
+            {item.requires_root && <span className="dks-tag">Root</span>}
+            <small className={downgrade ? "is-warn" : ""}>
+              {[describeDiffItem(item), !local && settingsNote].filter(Boolean).join(" · ")}
+            </small>
+            {item.hardware_warning && <small className="is-warn">
+              <FiAlertTriangle size={12} /> Made for different hardware · Unchecked by default
+            </small>}
+            {!item.can_install && !local && <small className="is-warn">
+              {item.source_type !== "store" ? "This backup has no plugin ZIP. Install the plugin manually."
+                : backup ? "This version has no verified Store download. You can still restore available settings."
+                : "Back up the source device again to refresh its Store download."}
+            </small>}
           </div>
-
-          <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
-            {formatSettingsDiffDetails(item)}
-          </div>
-        </div>
-
-        {!item.can_install && item.status !== "local_only" && (
-          <div style={{ color: "#fde68a", fontSize: "12px", marginBottom: "8px" }}>
-            {item.source_type === "store"
-              ? backup
-                ? "This version has no verified Store download. You can still restore available settings."
-                : "Install unavailable. Back up the source device again to refresh the Store link and checksum."
-              : "This backup has no plugin ZIP. Install the plugin manually."}
-          </div>
-        )}
-
-        {item.hardware_warning && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              fontSize: "12px",
-              color: "#fde68a",
-              background: "rgba(245, 158, 11, 0.14)",
-              border: "1px solid rgba(245, 158, 11, 0.35)",
-              padding: "6px 10px",
-              borderRadius: "6px",
-              marginBottom: "8px",
-            }}
-          >
-            <FaExclamationTriangle size={12} /> Hardware-sensitive plugin (
-            {diff?.remote_device?.hardware_product} → {diff?.local_device?.hardware_product}
-            ): unchecked by default.
-          </div>
-        )}
-
-        <Focusable
-          flow-children="row"
-          navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-          style={{ display: "flex", gap: "18px", flexWrap: "wrap", alignItems: "center" }}
-        >
-          {item.status !== "local_only" ? (
-            <>
-              <div style={{ minWidth: "220px" }}>
-                <DialogCheckbox
-                  controlled
-                  checked={sel.install_plugin}
-                  disabled={!item.can_install}
-                  label={
-                    item.status === "missing_locally"
-                      ? "Install Plugin"
-                      : "Install / Match Version"
-                  }
-                  onChange={(checked) =>
-                    updateSelection(item.folder_name, { install_plugin: checked })
-                  }
-                />
-              </div>
-              {!item.heroic && <div style={{ minWidth: "220px" }}>
-                <DialogCheckbox
-                  controlled
-                  checked={sel.import_settings}
-                  disabled={!item.has_remote_settings}
-                  label={backup ? "Restore Settings" : "Import Settings"}
-                  onChange={(checked) =>
-                    updateSelection(item.folder_name, { import_settings: checked })
-                  }
-                />
-              </div>}
-            </>
-          ) : (
-            <div style={{ minWidth: "260px" }}>
-              <DialogCheckbox
-                controlled
-                checked={sel.uninstall_local}
-                label="Remove Local-Only Plugin (Optional)"
-                onChange={(checked) =>
-                  updateSelection(item.folder_name, { uninstall_local: checked })
-                }
-              />
-            </div>
-          )}
+          {local
+            ? toggle("Remove", sel.uninstall_local, (uninstall_local) => update({ uninstall_local }))
+            : <>
+              {item.can_install
+                ? toggle(installAction(item), sel.install_plugin, (install_plugin) => update({ install_plugin }))
+                : <span className="dks-none">Unavailable</span>}
+              {!item.heroic && (item.has_remote_settings
+                ? toggle("Settings", sel.import_settings, (import_settings) => update({ import_settings }))
+                : <span className="dks-none">No settings</span>)}
+            </>}
         </Focusable>
-        {item.heroic && Object.keys(item.portable_counts ?? {}).length > 0 && (
-          <div style={{ marginTop: "8px" }}>
-            <div style={{ color: "#b8c6d1", fontSize: "13px" }}>
-              Counts are from the source device. Existing manual matches and sync choices win.
-              Collections only gain games, waiting for local shortcuts as needed.
-              {!item.local_version && !sel.install_plugin && " Choices wait until Heroic Integration is installed."}
-            </div>
-            {(Object.keys(HEROIC_LABELS) as HeroicChoice[]).map(key => {
-              const count = item.portable_counts?.[key];
+        {item.heroic && choices.length > 0 && <>
+          <small style={{ marginTop: "8px" }}>
+            Counts are from the source device. Existing manual matches and sync choices win.
+            Collections only gain games, waiting for local shortcuts as needed.
+            {!item.local_version && !sel.install_plugin && " Choices wait until Heroic Integration is installed."}
+          </small>
+          <Focusable className="dks-choices">
+            {choices.map(key => {
               const chosen = sel.portable ?? [];
-              return count ? (
-                <DialogCheckbox key={key} controlled checked={chosen.includes(key)}
-                  label={`${HEROIC_LABELS[key]} (${count})`}
-                  onChange={checked => updateSelection(item.folder_name, {
-                    portable: checked ? [...chosen, key] : chosen.filter(k => k !== key),
-                  })}
-                />
-              ) : null;
+              return <DialogCheckbox key={key} controlled checked={chosen.includes(key)}
+                label={`${HEROIC_LABELS[key]} (${item.portable_counts?.[key]})`}
+                onChange={checked => update({ portable: checked ? [...chosen, key] : chosen.filter(k => k !== key) })}
+              />;
             })}
-          </div>
-        )}
+          </Focusable>
+        </>}
       </div>
     );
   };
 
+  const source = backup ? `This device · ${backupVersionLabel(backup)}`
+    : diff?.remote_device && diff.local_device
+      ? `${diff.remote_device.display_name} → ${diff.local_device.display_name}` : "";
+  const heading = step === "select" ? `Choose what to ${operation.toLowerCase()}`
+    : step === "review" ? `Review ${operation.toLowerCase()}` : `Applying ${operation.toLowerCase()}`;
+  const ready = !loading && !!diff;
+  const canReview = ready && planSummary.hasActions;
+  const changed = DIFF_GROUP_ORDER.filter(g => g !== "identical" && g !== "local_only").flatMap(g => grouped[g]);
+
   return (
-    <div
-      style={{
-        position: "absolute",
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: "48px",
-        overflowY: "auto",
-        overflowX: "hidden",
-        scrollPaddingTop: "60px",
-        scrollPaddingBottom: "32px",
-        padding: "54px 28px 36px",
-        boxSizing: "border-box",
-        color: "#ffffff",
-      }}
-    >
-      {/* Top Header */}
+    <div className="dks">
+      <Styles />
       <Focusable
-        flow-children="row"
-        navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "16px",
-          gap: "12px",
-        }}
+        className="dks-wizard"
+        flow-children="column"
+        // Leaving undefined lets Steam handle B, which goes back to Decky Sync.
+        onCancelButton={step === "review" ? () => setStep("select") : undefined}
+        onCancelActionDescription={step === "review" ? "Edit Selection" : undefined}
+        onSecondaryButton={step === "select" && canReview ? () => setStep("review") : undefined}
+        onSecondaryActionDescription={step === "select" && canReview ? "Review Changes" : undefined}
+        onOptionsButton={step === "select" && ready ? applyRecommendedAll : undefined}
+        onOptionsActionDescription={step === "select" && ready ? "Recommended" : undefined}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <DialogButton
-            onClick={() => Navigation.NavigateBack()}
-            style={{
-              width: "auto",
-              minWidth: "90px",
-              padding: "8px 14px",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "8px",
-            }}
-          >
-            <FaArrowLeft size={12} /> Back
-          </DialogButton>
-          <FaCloudDownloadAlt color="#66c0f4" size={22} />
-          <div>
-            <div style={{ fontSize: "22px", fontWeight: 800 }}>
-              Decky Sync — {operation} Wizard
+        <div className="dks-column" style={{ paddingBottom: "10px" }}>
+          <div className="dks-eyebrow">{operation} / {step === "select" ? "1 of 2" : step === "review" ? "2 of 2" : "Applying"}</div>
+          <h2>{heading}</h2>
+          {source && <small>{source}</small>}
+        </div>
+
+        {loading && <div className="dks-center"><InlineSpinner /> Comparing plugins and settings…</div>}
+
+        {!loading && error && (
+          <div className="dks-column">
+            <div className="dks-notice is-error">
+              <span>{error}</span>
+              {!diff && remoteDeviceId && <DialogButton className="dks-button" onClick={loadDiff}>Retry</DialogButton>}
             </div>
-            {backup ? (
-              <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
-                This device · {backupVersionLabel(backup)}
-              </div>
-            ) : diff?.remote_device && diff?.local_device && (
-              <div style={{ fontSize: "12px", color: "#b8c6d1" }}>
-                From <strong>{diff.remote_device.display_name}</strong> (
-                {diff.remote_device.hardware_product} ·{" "}
-                {formatRelativeTime(diff.remote_device.last_pushed_at)}) →{" "}
-                <strong>{diff.local_device.display_name}</strong> (
-                {diff.local_device.hardware_product})
-              </div>
-            )}
           </div>
-        </div>
+        )}
 
-        <div style={{ fontSize: "12px", color: "#9ca3af" }}>
-          Step {step === "select" ? "1 / 3: Select" : step === "review" ? "2 / 3: Review" : "3 / 3: Apply"}
-        </div>
-      </Focusable>
-
-      {loading && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "12px",
-            padding: "40px 0",
-            justifyContent: "center",
-          }}
-        >
-          <InlineSpinner /> Fetching device backup &amp; computing diff...
-        </div>
-      )}
-
-      {!loading && error && (
-        <div
-          style={{
-            background: "rgba(239, 68, 68, 0.16)",
-            border: "1px solid rgba(239, 68, 68, 0.45)",
-            padding: "14px",
-            borderRadius: "8px",
-            marginBottom: "14px",
-          }}
-        >
-          <div style={{ fontWeight: 700, marginBottom: "6px" }}>{operation} Error</div>
-          <div style={{ fontSize: "13px" }}>{error}</div>
-        </div>
-      )}
-
-      {!loading && diff && step === "select" && (
-        <>
-          {diff.hardware_mismatch && (
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                background: "rgba(245, 158, 11, 0.15)",
-                border: "1px solid rgba(245, 158, 11, 0.4)",
-                padding: "10px 14px",
-                borderRadius: "8px",
-                marginBottom: "14px",
-                fontSize: "13px",
-              }}
-            >
-              <FaExclamationTriangle color="#fbbf24" />
-              <span>
-                Hardware differs ({diff.remote_device?.hardware_product} vs{" "}
-                {diff.local_device?.hardware_product}). Hardware-sensitive plugins are
-                unchecked by default for safety.
-              </span>
-            </div>
-          )}
-
-          {/* Action Bar */}
-          <Focusable
-            flow-children="row"
-            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: "10px",
-              marginBottom: "16px",
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ display: "flex", gap: "8px" }}>
-              <DialogButton
-                onClick={applyRecommendedAll}
-                style={{ width: "auto", padding: "8px 14px" }}
-              >
-                Recommended Defaults
+        {ready && step === "select" && <>
+          <Focusable className="dks-column dks-scroll" flow-children="column"
+            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+            {diff.hardware_mismatch && <div className="dks-info is-warn">
+              <FiAlertTriangle size={17} />
+              Hardware differs ({diff.remote_device?.hardware_product} → {diff.local_device?.hardware_product}).
+              Hardware-sensitive plugins are unchecked by default.
+            </div>}
+            {changed.map(renderPluginRow)}
+            {!changed.length && <div className="dks-empty">Plugins from this backup already match this device.</div>}
+            {grouped.local_only.length > 0 && <>
+              <div className="dks-group">Only on this device · Kept unless you remove them</div>
+              {grouped.local_only.map(renderPluginRow)}
+            </>}
+            {grouped.identical.length > 0 && <>
+              <DialogButton className="dks-button" style={{ margin: "10px 0" }} onClick={() => setShowIdentical(v => !v)}>
+                {showIdentical ? "Hide" : "Show"} Matching Plugins ({grouped.identical.length})
               </DialogButton>
-              <DialogButton
-                onClick={clearAllSelections}
-                style={{ width: "auto", padding: "8px 14px" }}
-              >
-                Uncheck All
-              </DialogButton>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-              <span style={{ fontSize: "12px", color: "#c6d4df" }}>
-                {planSummary.summaryText}
-              </span>
-              <DialogButton
-                disabled={!planSummary.hasActions}
-                onClick={() => setStep("review")}
-                style={{ width: "auto", minWidth: "150px", padding: "8px 16px" }}
-              >
-                Review Changes →
-              </DialogButton>
-            </div>
+              {showIdentical && grouped.identical.map(renderPluginRow)}
+            </>}
           </Focusable>
+          <Focusable className="dks-column dks-plan" flow-children="row">
+            <span>{planSummary.summaryText}</span>
+            <DialogButton className="dks-button" onClick={planSummary.hasActions ? clearAllSelections : applyRecommendedAll}>
+              {planSummary.hasActions ? "Uncheck All" : "Recommended"}
+            </DialogButton>
+            <DialogButton className="dks-button is-primary" disabled={!planSummary.hasActions} onClick={() => setStep("review")}>
+              Review Changes <FiArrowRight size={16} />
+            </DialogButton>
+          </Focusable>
+        </>}
 
-          {DIFF_GROUP_ORDER.map((groupStatus) => {
-            const list = grouped[groupStatus];
-            if (list.length === 0) {
-              return null;
-            }
-            if (groupStatus === "identical") {
-              return (
-                <div key={groupStatus} style={{ marginTop: "14px" }}>
-                  <DialogButton
-                    onClick={() => setShowIdentical((v) => !v)}
-                    style={{ width: "auto", padding: "6px 14px", marginBottom: "8px" }}
-                  >
-                    {showIdentical ? "Hide" : "Show"} Identical ({list.length})
-                  </DialogButton>
-                  {showIdentical && list.map(renderPluginRow)}
-                </div>
-              );
-            }
-            return (
-              <div key={groupStatus} style={{ marginBottom: "16px" }}>
-                <div
-                  style={{
-                    fontSize: "14px",
-                    fontWeight: 700,
-                    color: getStatusColor(groupStatus),
-                    marginBottom: "8px",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.6px",
-                  }}
-                >
-                  {getStatusLabel(groupStatus)} ({list.length})
-                </div>
-                {list.map(renderPluginRow)}
-              </div>
-            );
-          })}
-        </>
-      )}
-
-      {!loading && diff && step === "review" && (
-        <div
-          style={{
-            background: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(255,255,255,0.1)",
-            borderRadius: "10px",
-            padding: "18px",
-          }}
-        >
-          <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "8px" }}>
-            Review {operation} Plan
+        {ready && step === "review" && <>
+          <div className="dks-column">
+            {Object.values(selections).some(sel => sel.portable?.length) && <div className="dks-info is-warn">
+              <FiAlertTriangle size={17} />
+              Heroic Integration merges the selected choices after restart. Undo can cancel pending
+              assignments but cannot reverse matches or Steam changes already applied.
+            </div>}
+            <div className="dks-info">
+              <FiShield size={18} color="#74ebbb" />
+              <span>Decky Sync saves an offline copy of your current files for Undo and checks every download before
+                Decky restarts.{backup && " Your vault history stays intact."}</span>
+            </div>
           </div>
-          {backup && (
-            <p style={{ fontSize: "14px" }}>
-              Restore locally from <strong>{backupVersionLabel(backup)}</strong>. Your vault history
-              stays intact. Use Undo Last Import or Restore to recover the previous local files.
-            </p>
-          )}
-          <div style={{ fontSize: "14px", color: "#c6d4df", marginBottom: "14px" }}>
-            {planSummary.summaryText}
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              background: "rgba(74, 222, 128, 0.12)",
-              border: "1px solid rgba(74, 222, 128, 0.35)",
-              padding: "10px 12px",
-              borderRadius: "8px",
-              fontSize: "12px",
-              marginBottom: "14px",
-            }}
-          >
-            <FaShieldAlt color="#4ade80" />
-            <span>
-              An offline rollback snapshot (<code>local-rollback.tar.gz</code>) will be
-              saved automatically before modifying <code>$DECKY_HOME</code>. All
-              downloads &amp; SHA-256 checks finish before Decky Loader restarts.
-            </span>
-          </div>
-
-          <div style={{ marginBottom: "16px", fontSize: "13px" }}>
-            {Object.values(selections).some(sel => sel.portable?.length) && (
-              <p style={{ color: "#fde68a" }}>
-                Heroic Integration merges the selected choices after restart. Undo can cancel pending
-                assignments but cannot reverse matches or Steam changes already applied.
-              </p>
-            )}
+          <Focusable className="dks-column dks-scroll" flow-children="column">
             {items.map((item) => {
               const sel = selections[item.folder_name];
-              if (!sel || (!sel.install_plugin && !sel.import_settings && !sel.uninstall_local && !sel.portable?.length)) {
-                return null;
-              }
-              const actions: string[] = [];
-              if (sel.install_plugin) {
-                actions.push(`Install v${item.remote_version}${item.requires_root ? " (root)" : ""}`);
-              }
-              if (sel.import_settings) {
-                actions.push("Overwrite settings/");
-              }
-              if (sel.portable?.length) {
-                actions.push("Queue for Heroic Integration: " + sel.portable.map(k => HEROIC_LABELS[k]).join(", "));
-              }
-              if (sel.uninstall_local) {
-                actions.push("Remove local plugin");
-              }
-              return (
-                <div
-                  key={item.folder_name}
-                  style={{
-                    padding: "6px 0",
-                    borderBottom: "1px solid rgba(255,255,255,0.06)",
-                    display: "flex",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <strong>{item.display_name}</strong>
-                  <span style={{ color: "#93c5fd", maxWidth: "70%" }}>{actions.join(" + ")}</span>
-                </div>
-              );
+              if (!sel) return null;
+              const action = installAction(item);
+              const actions = [
+                sel.install_plugin && action + (["Install", "Reinstall"].includes(action) ? "" : " to")
+                  + ` v${item.remote_version}${item.requires_root ? " (root)" : ""}`,
+                sel.import_settings && "Replace settings",
+                sel.portable?.length && "Queue for Heroic Integration: " + sel.portable.map(k => HEROIC_LABELS[k]).join(", "),
+                sel.uninstall_local && "Remove from this device",
+              ].filter(Boolean);
+              if (!actions.length) return null;
+              const risky = item.hardware_warning || sel.uninstall_local || (sel.install_plugin && action === "Downgrade");
+              // Focusable rows let a controller scroll through a long plan.
+              return <Focusable key={item.folder_name} className="dks-review" onActivate={() => {}} onOKActionDescription={null}>
+                <strong>{item.display_name}</strong>
+                <span className={risky ? "is-warn" : ""}>
+                  {item.hardware_warning && "Different hardware · "}{actions.join(" · ")}
+                </span>
+              </Focusable>;
             })}
-          </div>
-
-          <Focusable
-            flow-children="row"
-            style={{ display: "flex", gap: "12px" }}
-          >
-            <DialogButton onClick={() => setStep("select")} style={{ flex: 1 }}>
-              ← Back to Selection
-            </DialogButton>
-            <DialogButton onClick={handleConfirmApply} style={{ flex: 2 }}>
-              {backup ? "Restore" : "Apply"} &amp; Restart Decky Loader
+          </Focusable>
+          <Focusable className="dks-column dks-plan" flow-children="row">
+            <span>{planSummary.summaryText}</span>
+            <DialogButton className="dks-button" onClick={() => setStep("select")}>Edit Selection</DialogButton>
+            <DialogButton className="dks-button is-primary" onClick={handleConfirmApply}>
+              {operation} &amp; Restart Decky
             </DialogButton>
           </Focusable>
-        </div>
-      )}
+        </>}
 
-      {step === "apply" && (
-        <div
-          style={{
-            background: "rgba(255,255,255,0.04)",
-            border: "1px solid rgba(255,255,255,0.1)",
-            borderRadius: "10px",
-            padding: "22px",
-          }}
-        >
-          <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "12px" }}>
-            Applying {operation} Plan
-          </div>
-          <ProgressBarWithInfo
-            nProgress={progress?.percent ?? 0}
-            nTransitionSec={0.25}
-            sOperationText={progress?.message || "Staging downloads and settings..."}
-          />
-          {progress?.status === "completed" && (
-            <div
-              style={{
-                marginTop: "14px",
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                color: "#4ade80",
-                fontSize: "14px",
-              }}
-            >
-              <FaCheckCircle />{" "}
+        {step === "apply" && (
+          <div className="dks-column">
+            <ProgressBarWithInfo
+              nProgress={progress?.percent ?? 0}
+              nTransitionSec={0.25}
+              sOperationText={progress?.message || "Staging downloads and settings..."}
+            />
+            {progress?.status === "completed" && <div className="dks-info is-ok" style={{ marginTop: "14px" }}>
+              <FiCheckCircle size={17} />
               {progress.restart_scheduled
                 ? "Decky Loader is restarting now. You will see a confirmation toast shortly."
                 : `${operation} complete. Restart Decky Loader manually.`}
-            </div>
-          )}
-          {progress?.status === "failed" && (
-            <div style={{ marginTop: "14px", color: "#fca5a5", fontSize: "13px" }}>
-              {operation} failed. {progress.error}
-              <div style={{ marginTop: "10px" }}>
-                <DialogButton onClick={() => setStep("review")}>
-                  Back to Review
-                </DialogButton>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+            </div>}
+            {progress?.status === "failed" && <div className="dks-notice is-error" style={{ marginTop: "14px" }}>
+              <span>{operation} failed. {progress.error}</span>
+              <DialogButton className="dks-button" onClick={() => setStep("review")}>Back to Review</DialogButton>
+            </div>}
+          </div>
+        )}
+      </Focusable>
     </div>
   );
 };

@@ -553,19 +553,26 @@ class GitHubClient:
             # A background retry must not overwrite another device using the same folder.
             if (not previous_backup or path not in original
                     or (previous_digest and device_digest(original) != previous_digest)):
-                raise BackupDeferred("Check this device folder and make a manual backup first.")
+                raise BackupDeferred("Check this device folder and make a manual backup first.", review=True)
             missing = original.keys() - snapshot_files.keys()
-            if any(key.endswith("/meta.json") and key.count("/") == 4 for key in missing):
-                raise BackupDeferred("A plugin is missing. Confirm removals with a manual backup.")
+            removed = sorted(key.split("/")[3] for key in missing
+                             if key.endswith("/meta.json") and key.count("/") == 4)
+            if removed:
+                raise BackupDeferred("A plugin is missing. Confirm removals with a manual backup.",
+                                     review=True, missing=removed)
 
             def settings_owners(files: dict[str, str]) -> set[str]:
                 return {key.split("/settings/", 1)[0] for key in files if "/settings/" in key}
 
-            if settings_owners(original) - settings_owners(hashes):
-                raise BackupDeferred("A plugin’s settings are missing. Review them and back up manually.")
+            missing_settings = settings_owners(original) - settings_owners(hashes)
+            if missing_settings:
+                raise BackupDeferred("A plugin’s settings are missing. Review them and back up manually.",
+                                     review=True,
+                                     missing=sorted(key.rsplit("/", 1)[-1] for key in missing_settings))
             old = json.loads(self.get_blob_bytes(token, owner, repo, original[path]))
             if not isinstance(old, dict) or old.pop("last_pushed_at", None) != previous_backup:
-                raise BackupDeferred("Device folder changed elsewhere. Check the folder ID before backing up manually.")
+                raise BackupDeferred("Device folder changed elsewhere. Check the folder ID before backing up manually.",
+                                     review=True)
             current = json.loads(snapshot_files[path])
             current.pop("last_pushed_at")
             if changes_only and old == current and original == {**hashes, path: original[path]}:

@@ -4,15 +4,21 @@ import { watchQuickAccess } from "../src/utils/quickAccess.ts";
 
 import {
   automaticBackupLabel,
+  backupDateLabel,
+  backupFrequency,
+  backupHealth,
   backupVersionLabel,
   buildDefaultSelections,
+  describeDiffItem,
   formatRelativeTime,
   formatSettingsDiffDetails,
-  getStatusColor,
-  getStatusLabel,
   groupDiffItems,
-  remoteDeviceLabel,
+  installAction,
+  isHandheld,
+  remoteDeviceName,
   summarizePullPlan,
+  undoLabel,
+  undoSource,
 } from "../src/utils/syncHelpers.ts";
 
 const SAMPLE_ITEMS = [
@@ -132,10 +138,12 @@ test("buildDefaultSelections, groupDiffItems, and summarizePullPlan", () => {
   assert.match(summary.summaryText, /leave 1 local-only plugin untouched/);
 });
 
-test("labels, colors, and settings diff formatting", () => {
-  assert.equal(getStatusLabel("missing_locally"), "Missing Locally");
-  assert.equal(getStatusLabel("identical"), "Identical");
-  assert.equal(getStatusColor("identical"), "#4ade80");
+test("plugin rows and settings differences read clearly", () => {
+  assert.equal(describeDiffItem(SAMPLE_ITEMS[0]), "Update from v2.0.0 to v2.1.3");
+  assert.equal(describeDiffItem(SAMPLE_ITEMS[1]), "Not installed · v1.5.0");
+  assert.equal(describeDiffItem(SAMPLE_ITEMS[2]), "Only on this device · v1.0.0");
+  assert.equal(describeDiffItem({ ...SAMPLE_ITEMS[0], status: "identical" }), "Matches this device · v2.0.0");
+  assert.equal(describeDiffItem({ ...SAMPLE_ITEMS[0], status: "settings_differ" }), "Settings differ · +1 new · ~1 changed");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[0]), "+1 new · ~1 changed");
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
 });
@@ -152,9 +160,9 @@ test("backup labels use local time and distinguish versions from the same second
 test("device picker distinguishes identical names using the vault folder ID", () => {
   const first = { device_id: "steam-deck-lcd-123", display_name: "Steam Deck LCD", plugin_count: 2, last_pushed_at: "" };
   const second = { ...first, device_id: "steam-deck-lcd-456" };
-  assert.match(remoteDeviceLabel(first, [first]), /^Steam Deck LCD /);
-  assert.match(remoteDeviceLabel(first, [first, second]), /^steam-deck-lcd-123 /);
-  assert.match(remoteDeviceLabel(second, [first, second]), /^steam-deck-lcd-456 /);
+  assert.equal(remoteDeviceName(first, [first]), "Steam Deck LCD");
+  assert.equal(remoteDeviceName(first, [first, second]), "steam-deck-lcd-123");
+  assert.equal(remoteDeviceName(second, [first, second]), "steam-deck-lcd-456");
 });
 
 test("Heroic-only imports are actionable and independent from plugin and raw settings", () => {
@@ -255,4 +263,82 @@ test("settings summary shows counts only and preserves recommendations", () => {
   assert.equal(formatSettingsDiffDetails(SAMPLE_ITEMS[2]), "No settings in snapshot");
   assert.match(formatSettingsDiffDetails({ ...item, settings_diff: { ...item.settings_diff, differs: false } }), /match$/);
   assert.deepEqual(buildDefaultSelections([item]), selected);
+});
+
+test("version changes are called downgrades only when the versions can be compared", () => {
+  const action = (local_version, remote_version, status = "version_mismatch") =>
+    installAction({ status, local_version, remote_version });
+  assert.equal(action("1.9.0", "1.10.0"), "Update");
+  assert.equal(action("1.10.0", "1.9.0"), "Downgrade");
+  assert.equal(action("2.0", "2.0.1"), "Update");
+  assert.equal(action("v1.2", "1.1"), "Downgrade");
+  assert.equal(action("1.2.0-beta", "1.2.0"), "Switch");
+  assert.equal(action("1.0", "1.0.0"), "Switch");
+  assert.equal(action(null, "1.0.0", "missing_locally"), "Install");
+  assert.equal(action("1.0.0", "1.0.0", "identical"), "Reinstall");
+});
+
+const NOW = Date.UTC(2026, 11, 21, 18);
+const syncStatus = (change = {}) => ({
+  authenticated: true, repo_configured: true, last_pushed_at: "2026-12-12T18:00:00Z",
+  last_checked: NOW / 1000 - 7200, last_backup_warnings: 0, last_operation: null,
+  backup_failed: false, backup_review: false, backup_message: "No changes found.",
+  automatic: { enabled: true, trigger: "schedule", interval_hours: 24 }, ...change,
+});
+
+test("backup health separates the last check from the last upload", () => {
+  const health = (change) => backupHealth(syncStatus(change), NOW);
+  // An unchanged device must not look neglected.
+  let result = health();
+  assert.deepEqual([result.title, result.detail, result.lastBackup, result.healthy],
+    ["Up to date", "Checked 2h ago", "Last backup 9d ago", true]);
+  // Right after a backup, don't repeat the same timestamp as both Checked and Last backup.
+  result = health({ last_pushed_at: new Date(NOW).toISOString(), last_checked: 0 });
+  assert.deepEqual([result.title, result.detail, result.lastBackup, result.healthy],
+    ["Up to date", "Last backup Just now", "Last backup Just now", true]);
+  result = health({ automatic: { enabled: false } });
+  assert.deepEqual([result.title, result.detail], ["Backed up", "Last backup 9d ago"]);
+  result = health({ backup_failed: true, backup_review: true, backup_message: "A plugin is missing." });
+  assert.deepEqual([result.title, result.warning, result.review, result.healthy],
+    ["Needs your attention", "A plugin is missing.", true, false]);
+  assert.match(health({ last_backup_warnings: 2 }).warning, /skipped some files/);
+  assert.equal(health({ backup_message: "Waiting for external power." }).healthy, false);
+  assert.equal(health({ backup_message: "Automatic backup in progress…" }).running, true);
+  result = health({ last_pushed_at: "", last_checked: 0 });
+  assert.deepEqual([result.title, result.detail, result.healthy], ["Vault connected", "No backups yet", false]);
+  assert.equal(health({ authenticated: false, repo_configured: false }).title, "Connect GitHub");
+  assert.equal(health({ repo_configured: false }).title, "Choose a private vault");
+});
+
+test("an import marks local files as changed until the next check", () => {
+  const imported = (completed_at) => backupHealth(syncStatus({ last_operation: { action: "pull", completed_at } }), NOW);
+  assert.equal(imported("2026-12-21T17:00:00Z").title, "Local files changed");
+  assert.equal(imported("2026-12-21T15:00:00Z").title, "Up to date");
+});
+
+test("undo names what it reverses", () => {
+  const operation = { action: "pull", completed_at: "", source_display_name: "Living Room PC" };
+  assert.equal(undoLabel({ last_operation: operation }), "Undo Last Import");
+  assert.equal(undoSource({ last_operation: operation }), "Living Room PC");
+  const restore = { ...operation, source_revision: "abcdef0123" };
+  assert.equal(undoLabel({ last_operation: restore }), "Undo Last Restore");
+  assert.equal(undoSource({ last_operation: restore }), "Version abcdef01");
+  assert.equal(undoLabel({ last_operation: null }), "Undo Last Import or Restore");
+});
+
+test("backup frequency, dates and device types", () => {
+  const frequency = (automatic) => backupFrequency({ automatic: { enabled: true, trigger: "schedule", ...automatic } });
+  assert.equal(frequency({ enabled: false }), "Off");
+  assert.equal(frequency({ interval_hours: 24 }), "Daily");
+  assert.equal(frequency({ interval_hours: 6 }), "Every 6h");
+  assert.equal(frequency({ trigger: "qam" }), "On menu close");
+  assert.equal(frequency({ trigger: "both", interval_hours: 168 }), "Weekly + menu close");
+  // Local dates, so the result does not depend on the time zone.
+  const now = new Date(2026, 0, 1, 12).getTime();
+  assert.match(backupDateLabel(new Date(2026, 0, 1, 0, 5).toISOString(), now), /^Today, /);
+  assert.match(backupDateLabel(new Date(2025, 11, 31, 23, 55).toISOString(), now), /^Yesterday, /);
+  assert.match(backupDateLabel(new Date(2025, 11, 30, 9).toISOString(), now), /2025/);
+  assert.equal(backupDateLabel("", now), "Unknown date");
+  assert.equal(isHandheld("Galileo"), true);
+  assert.equal(isHandheld("B650 AORUS ELITE"), false);
 });

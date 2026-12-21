@@ -206,6 +206,7 @@ class DeckySyncTestSuite(unittest.TestCase):
                 github.assert_not_called()
             self.assertIn("No changes", source.get_status()["backup_message"])
             self.assertEqual(source.get_status()["next_check"], deadline)
+            self.assertEqual(source.get_status()["last_checked"], deadline - 60)
             self.assertEqual(len(self.gh_server.commits), commits)
             (source.paths.all_settings_dir / "SDH-CssLoader/config.json").write_text("QAM change")
             self.assertTrue(source.config.queue_qam_check())
@@ -285,6 +286,9 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertEqual(current["last_pushed_at"], status["last_pushed_at"])
         self.assertEqual(current["next_check"], due + 120 + 6 * 3600)
         self.assertIn("No changes", current["backup_message"])
+        self.assertEqual(current["last_checked"], due + 120)
+        self.assertEqual(current["last_backup_count"], status["last_backup_count"])
+        self.assertFalse(current["backup_failed"] or current["backup_review"])
         (source.paths.all_settings_dir / "SDH-CssLoader/config.json").write_text("new settings")
         with patch("main.time.time", return_value=current["next_check"]):
             self.assertIn("complete", restarted.run_due_backup(self.fail))
@@ -357,13 +361,22 @@ class DeckySyncTestSuite(unittest.TestCase):
         (settings / "bad-link").symlink_to(source.paths.auth_path)
         with patch("main.time.time", return_value=status["next_check"]):
             self.assertIn("Incomplete", source.run_due_backup(self.fail))
+        state = source.get_status()
+        self.assertTrue(state["backup_failed"])
+        self.assertFalse(state["backup_review"])
+        self.assertEqual(state["missing_plugins"], [])
         (settings / "bad-link").unlink()
         manifest = source.paths.plugins_dir / "PowerTools/plugin.json"
         original = manifest.read_bytes()
         manifest.unlink()
         with patch("main.time.time", return_value=source.get_status()["next_check"]):
             source.run_due_backup(self.fail)
-            self.assertIn("missing", source.get_status()["backup_message"])
+        state = source.get_status()
+        self.assertIn("missing", state["backup_message"])
+        # The screen names the plugin. Notifications and logs only get the message.
+        self.assertNotIn("PowerTools", state["backup_message"])
+        self.assertEqual(state["missing_plugins"], ["PowerTools"])
+        self.assertTrue(state["backup_failed"] and state["backup_review"])
         manifest.write_bytes(original)
         source.config.save_config({"device_digest": "another-device"})
         with patch("main.time.time", return_value=source.get_status()["next_check"]):
@@ -1662,6 +1675,9 @@ class DeckySyncTestSuite(unittest.TestCase):
         # Acknowledge receipt clears pending_receipt
         deck_b.acknowledge_pull_receipt()
         self.assertIsNone(deck_b.get_status()["pending_receipt"])
+        # Undo still needs to say what it reverses after the toast was acknowledged.
+        operation = deck_b.get_status()["last_operation"]
+        self.assertEqual((operation["action"], operation["source_device_id"]), ("pull", "deck-a"))
 
         # Offline Rollback restores Device B back to v2.0.0 and ClassicLCD and removes newly added Custom-Sideload-Tool
         undo = deck_b.undo_last_pull(trigger_restart=False)
