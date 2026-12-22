@@ -3,11 +3,12 @@ import {
   DialogButton,
   DialogCheckbox,
   Focusable,
+  Navigation,
   NavEntryPositionPreferences,
   ProgressBarWithInfo,
 } from "@decky/ui";
 import { FiAlertTriangle, FiArrowRight, FiCheckCircle, FiCheckSquare, FiShield, FiSquare } from "react-icons/fi";
-import { computeDiff, getPullProgress, pullWizardState, startPull } from "../api";
+import { computeDiff, dismissFailure, getPullProgress, pullWizardState, startPull } from "../api";
 import type { DeviceDiffResponse, DiffItem, HeroicChoice, PullProgress, PullSelection } from "../types";
 import {
   backupVersionLabel,
@@ -15,6 +16,8 @@ import {
   DIFF_GROUP_ORDER,
   HEROIC_LABELS,
   describeDiffItem,
+  describeFailure,
+  describeSelection,
   formatSettingsDiffDetails,
   groupDiffItems,
   installAction,
@@ -38,6 +41,8 @@ export const PullWizardPage: React.FC = () => {
   const [selections, setSelections] = useState<Record<string, PullSelection>>({});
   const [showIdentical, setShowIdentical] = useState<boolean>(false);
   const [progress, setProgress] = useState<PullProgress | null>(null);
+  const [started, setStarted] = useState(false);
+  const [lost, setLost] = useState(false);
 
   const loadDiff = useCallback(async () => {
     if (!remoteDeviceId) {
@@ -67,18 +72,30 @@ export const PullWizardPage: React.FC = () => {
   }, [loadDiff]);
 
   useEffect(() => {
-    if (step !== "apply") {
+    if (step !== "apply") return;
+    pullWizardState.applying = true;
+    return () => { pullWizardState.applying = false; };
+  }, [step]);
+
+  useEffect(() => {
+    if (step !== "apply" || !started) {
       return;
     }
     let cancelled = false;
+    let lastReply = Date.now();
     const interval = setInterval(async () => {
       if (cancelled) {
         return;
       }
+      // A restarting Decky may reject calls or never answer them.
+      if (Date.now() - lastReply > 10000) setLost(true);
       try {
         const p = await getPullProgress();
         if (!cancelled) {
-          setProgress(p);
+          lastReply = Date.now();
+          // A backend that restarted has forgotten this import.
+          setLost(p.status === "idle");
+          if (p.status !== "idle") setProgress(p);
           if (p.status === "completed" || p.status === "failed") {
             clearInterval(interval);
           }
@@ -91,7 +108,7 @@ export const PullWizardPage: React.FC = () => {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [step]);
+  }, [step, started]);
 
   const items = diff?.items || [];
   const grouped = useMemo(() => groupDiffItems(items), [items]);
@@ -133,6 +150,8 @@ export const PullWizardPage: React.FC = () => {
       (s) => s.install_plugin || s.import_settings || s.uninstall_local || s.portable?.length
     );
     setProgress(null);
+    setStarted(false);
+    setLost(false);
     setError("");
     setStep("apply");
     try {
@@ -140,10 +159,17 @@ export const PullWizardPage: React.FC = () => {
       if (!res.ok) {
         throw new Error(res.error || `Failed to start ${operation.toLowerCase()}.`);
       }
+      setStarted(true);
     } catch (err) {
-      setError(String(err));
+      setError(err instanceof Error ? err.message : String(err));
       setStep("review");
     }
+  };
+
+  // The user has read the outcome here, so Home need not repeat it. Recovery steps stay there.
+  const closeFailure = (next: () => void) => {
+    if (failure && failure.outcome !== "recovery") dismissFailure(failure.outcome).catch(() => {});
+    next();
   };
 
   const toggle = (label: string, checked: boolean, onChange: (checked: boolean) => void) => (
@@ -157,8 +183,11 @@ export const PullWizardPage: React.FC = () => {
     const sel = selections[item.folder_name] ?? { ...NOTHING, folder_name: item.folder_name };
     const update = (patch: Partial<PullSelection>) => updateSelection(item.folder_name, patch);
     const local = item.status === "local_only";
-    const settingsNote = item.heroic || (item.has_remote_settings && item.settings_diff.differs && item.status !== "settings_differ")
-      ? (item.heroic ? "" : "Settings ") + formatSettingsDiffDetails(item) : "";
+    const leftover = item.status === "missing_locally" && item.has_local_settings && item.has_remote_settings;
+    const showSettings = item.has_remote_settings && item.settings_diff.differs && item.status !== "settings_differ";
+    const settingsNote = item.heroic ? formatSettingsDiffDetails(item)
+      : leftover ? "Existing settings found · " + formatSettingsDiffDetails(item)
+      : showSettings ? "Settings " + formatSettingsDiffDetails(item) : "";
     const downgrade = installAction(item) === "Downgrade";
     const choices = (Object.keys(HEROIC_LABELS) as HeroicChoice[]).filter(key => item.portable_counts?.[key]);
 
@@ -216,7 +245,12 @@ export const PullWizardPage: React.FC = () => {
   const source = backup ? `This device · ${backupVersionLabel(backup)}`
     : diff?.remote_device && diff.local_device
       ? `${diff.remote_device.display_name} → ${diff.local_device.display_name}` : "";
-  const heading = step === "select" ? `Choose what to ${operation.toLowerCase()}`
+  const failure = progress?.status === "failed" ? progress.failure : undefined;
+  const finished = progress?.status === "completed";
+  const heading = failure ? describeFailure(failure).title
+    : finished ? `${operation} complete`
+    : lost ? `${operation} result unknown`
+    : step === "select" ? `Choose what to ${operation.toLowerCase()}`
     : step === "review" ? `Review ${operation.toLowerCase()}` : `Applying ${operation.toLowerCase()}`;
   const ready = !loading && !!diff;
   const canReview = ready && planSummary.hasActions;
@@ -237,7 +271,7 @@ export const PullWizardPage: React.FC = () => {
         onOptionsActionDescription={step === "select" && ready ? "Recommended" : undefined}
       >
         <div className="dks-column" style={{ paddingBottom: "10px" }}>
-          <div className="dks-eyebrow">{operation} / {step === "select" ? "1 of 2" : step === "review" ? "2 of 2" : "Applying"}</div>
+          <div className="dks-eyebrow">{operation} / {step === "select" ? "1 of 2" : step === "review" ? "2 of 2" : failure || finished || lost ? "Result" : "Applying"}</div>
           <h2>{heading}</h2>
           {source && <small>{source}</small>}
         </div>
@@ -302,21 +336,18 @@ export const PullWizardPage: React.FC = () => {
             {items.map((item) => {
               const sel = selections[item.folder_name];
               if (!sel) return null;
-              const action = installAction(item);
-              const actions = [
-                sel.install_plugin && action + (["Install", "Reinstall"].includes(action) ? "" : " to")
-                  + ` v${item.remote_version}${item.requires_root ? " (root)" : ""}`,
-                sel.import_settings && "Replace settings",
-                sel.portable?.length && "Queue for Heroic Integration: " + sel.portable.map(k => HEROIC_LABELS[k]).join(", "),
-                sel.uninstall_local && "Remove from this device",
-              ].filter(Boolean);
+              const actions = describeSelection(item, sel);
               if (!actions.length) return null;
-              const risky = item.hardware_warning || sel.uninstall_local || (sel.install_plugin && action === "Downgrade");
+              const risky = item.hardware_warning || sel.uninstall_local
+                || (sel.install_plugin && installAction(item) === "Downgrade")
+                || (sel.import_settings && (item.settings_unreadable
+                  || (item.settings_complete && item.settings_diff.removed.length > 0)));
               // Focusable rows let a controller scroll through a long plan.
               return <Focusable key={item.folder_name} className="dks-review" onActivate={() => {}} onOKActionDescription={null}>
                 <strong>{item.display_name}</strong>
                 <span className={risky ? "is-warn" : ""}>
-                  {item.hardware_warning && "Different hardware · "}{actions.join(" · ")}
+                  {item.hardware_warning && <div>Different hardware</div>}
+                  {actions.map(action => <div key={action}>{action}</div>)}
                 </span>
               </Focusable>;
             })}
@@ -332,21 +363,44 @@ export const PullWizardPage: React.FC = () => {
 
         {step === "apply" && (
           <div className="dks-column">
-            <ProgressBarWithInfo
-              nProgress={progress?.percent ?? 0}
-              nTransitionSec={0.25}
-              sOperationText={progress?.message || "Staging downloads and settings..."}
-            />
-            {progress?.status === "completed" && <div className="dks-info is-ok" style={{ marginTop: "14px" }}>
+            {failure ? <div className="dks-notice is-error">
+              <FiAlertTriangle size={22} /><span>{describeFailure(failure).detail}</span>
+            </div>
+            : finished ? <div className="dks-info is-ok">
               <FiCheckCircle size={17} />
               {progress.restart_scheduled
-                ? "Decky Loader is restarting now. You will see a confirmation toast shortly."
-                : `${operation} complete. Restart Decky Loader manually.`}
-            </div>}
-            {progress?.status === "failed" && <div className="dks-notice is-error" style={{ marginTop: "14px" }}>
-              <span>{operation} failed. {progress.error}</span>
-              <DialogButton className="dks-button" onClick={() => setStep("review")}>Back to Review</DialogButton>
-            </div>}
+                ? "Decky Loader is restarting now. You will see a confirmation shortly."
+                : "Restart Decky Loader to load the changes."}
+            </div>
+            : lost ? <div className="dks-info is-warn">
+              <FiAlertTriangle size={17} />
+              Decky Sync stopped responding. Decky Loader may be restarting. Open Decky Sync again to see the result.
+            </div>
+            : <>
+              <ProgressBarWithInfo
+                nProgress={progress?.percent ?? 0}
+                nTransitionSec={0.25}
+                sOperationText={progress?.message || "Staging downloads and settings..."}
+              />
+              <small style={{ margin: "14px 0" }}>
+                Leaving this screen does not stop the {operation.toLowerCase()}. Follow it from Decky Sync.
+              </small>
+            </>}
+            <Focusable className="dks-actions" flow-children="row">
+              {!failure ? <DialogButton className="dks-button" onClick={() => Navigation.NavigateBack()}>
+                {finished || lost ? "Done" : "Continue in Background"}
+              </DialogButton>
+              : failure.outcome === "recovery" ? <DialogButton className="dks-button" onClick={() => Navigation.NavigateBack()}>Done</DialogButton>
+              : failure.stale ? <DialogButton className="dks-button is-primary" onClick={() => closeFailure(() => {
+                setProgress(null);
+                setStep("select");
+                void loadDiff();
+              })}>Reload Comparison</DialogButton>
+              : <DialogButton className="dks-button is-primary" onClick={() => closeFailure(() => {
+                setProgress(null);
+                setStep("review");
+              })}>Back to Review</DialogButton>}
+            </Focusable>
           </div>
         )}
       </Focusable>

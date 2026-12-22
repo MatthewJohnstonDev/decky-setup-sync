@@ -11,6 +11,9 @@ import {
   backupVersionLabel,
   buildDefaultSelections,
   describeDiffItem,
+  describeFailure,
+  describeSelection,
+  describeSettingsImport,
   formatRelativeTime,
   formatSettingsDiffDetails,
   groupDiffItems,
@@ -315,6 +318,9 @@ test("an import marks local files as changed until the next check", () => {
   const imported = (completed_at) => backupHealth(syncStatus({ last_operation: { action: "pull", completed_at } }), NOW);
   assert.equal(imported("2026-12-21T17:00:00Z").title, "Local files changed");
   assert.equal(imported("2026-12-21T15:00:00Z").title, "Up to date");
+  const failed = (outcome) => backupHealth(syncStatus({ failure: { operation: "import", outcome, error: "" } }), NOW);
+  assert.equal(failed("recovery").healthy, false);
+  assert.equal(failed("restored").healthy, true);
 });
 
 test("a first or reviewed backup asks before uploading", () => {
@@ -327,6 +333,8 @@ test("a first or reviewed backup asks before uploading", () => {
   // The plugin list shows the same warning, so choosing there does not ask twice.
   assert.equal(prompt({ last_pushed_at: "" }, true), null);
   assert.match(prompt({ last_pushed_at: "", config_reset: true }).description, /exclusions were reset/);
+  assert.doesNotMatch(prompt({ last_pushed_at: "", config_reset: true, excluded_plugins: ["TabMaster"] }).description,
+    /every plugin is included/);
   // An automatic check that paused after a reset must not add a second prompt or claim to replace a backup.
   const paused = { last_pushed_at: "", config_reset: true, backup_review: true, backup_message: "Saved settings were reset." };
   assert.equal(prompt(paused, true), null);
@@ -347,12 +355,47 @@ test("damaged settings are explained with and without a vault", () => {
 
 test("undo names what it reverses", () => {
   const operation = { action: "pull", completed_at: "", source_display_name: "Living Room PC" };
-  assert.equal(undoLabel({ last_operation: operation }), "Undo Last Import");
-  assert.equal(undoSource({ last_operation: operation }), "Living Room PC");
+  const undo = (source) => ({ undo: { saved_at: new Date().toISOString(), import: source }, last_operation: operation });
+  assert.equal(undoLabel(undo(operation)), "Undo Last Import");
+  assert.equal(undoSource(undo(operation)), "Living Room PC");
   const restore = { ...operation, source_revision: "abcdef0123" };
-  assert.equal(undoLabel({ last_operation: restore }), "Undo Last Restore");
-  assert.equal(undoSource({ last_operation: restore }), "Version abcdef01");
-  assert.equal(undoLabel({ last_operation: null }), "Undo Last Import or Restore");
+  assert.equal(undoLabel(undo(restore)), "Undo Last Restore");
+  assert.equal(undoSource(undo(restore)), "Version abcdef01");
+  // A snapshot from an unfinished import must not borrow the name of the last finished one.
+  assert.equal(undoLabel(undo(null)), "Recover Previous Files");
+  assert.equal(undoSource(undo(null)), "Saved before an import · Just now");
+});
+
+test("review says whether settings are replaced or merged and what happens to local files", () => {
+  const item = { ...SAMPLE_ITEMS[0], settings_complete: true, settings_diff: {
+    differs: true, added: [], modified: ["a"], removed: ["b", "c"], remote_file_count: 1, local_file_count: 3 } };
+  assert.equal(describeSettingsImport(item), "Replace settings · 1 local file overwritten · 2 local files removed");
+  assert.equal(describeSettingsImport({ ...item, settings_complete: false }),
+    "Merge settings · 1 local file overwritten · other local files kept");
+  assert.match(describeSettingsImport({ ...item, settings_unreadable: true }), /Effect on local files unknown/);
+  assert.match(formatSettingsDiffDetails({ ...item, settings_unreadable: true }), /can't be compared/);
+
+  const pick = (change) => ({ install_plugin: false, import_settings: false, uninstall_local: false, ...change });
+  assert.deepEqual(describeSelection(item, pick()), []);
+  assert.deepEqual(describeSelection({ ...item, local_version: "3.0.0" }, pick({ install_plugin: true, import_settings: true })),
+    ["Downgrade from v3.0.0 to v2.1.3 (root)", describeSettingsImport(item)]);
+  assert.deepEqual(describeSelection(SAMPLE_ITEMS[1], pick({ install_plugin: true })), ["Install v1.5.0 (root)"]);
+  assert.deepEqual(describeSelection(SAMPLE_ITEMS[2], pick({ uninstall_local: true })), ["Remove plugin · Keep its settings"]);
+});
+
+test("a failed operation leads with the state of the local files", () => {
+  const failed = (operation, outcome) => describeFailure({ operation, outcome, error: "Disk full.", stale: false });
+  assert.equal(failed("import", "unchanged").title, "Import stopped. No local files changed");
+  assert.equal(failed("restore", "restored").title, "Restore failed. Your previous files were put back");
+  assert.equal(failed("undo", "restored").title, "Undo failed. Your current files were kept");
+  assert.equal(failed("undo", "restored").detail, "Disk full.");
+  assert.match(failed("import", "recovery").title, /Recovery needed/);
+  assert.match(failed("import", "recovery").detail, /Keep the recovery folder.*Disk full/);
+});
+
+test("a running import is shown outside the wizard and blocks other actions", () => {
+  const health = backupHealth(syncStatus({ import_running: { operation: "restore", percent: 40 } }), NOW);
+  assert.deepEqual([health.title, health.running, health.healthy], ["Restoring… 40%", true, false]);
 });
 
 test("backup frequency, dates and device types", () => {

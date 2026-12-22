@@ -30,6 +30,19 @@ export interface AutomaticBackupSettings {
   notify_failure: boolean;
 }
 
+/** A failed import, restore or Undo. Kept until the user dismisses it or starts another. */
+export interface OperationFailure {
+  operation: "import" | "restore" | "undo";
+  /** What happened to the local files. */
+  outcome: "unchanged" | "restored" | "recovery";
+  error: string;
+  /** The comparison is out of date, so going back to the review can't succeed. */
+  stale: boolean;
+}
+
+export type LastOperation = Pick<PullReceipt,
+  "action" | "completed_at" | "source_device_id" | "source_display_name" | "source_revision">;
+
 export interface PluginStatus {
   automatic: AutomaticBackupSettings;
   next_check: number | null;
@@ -42,7 +55,9 @@ export interface PluginStatus {
   last_checked: number;
   last_backup_count: number | null;
   last_backup_warnings: number;
-  last_operation: Pick<PullReceipt, "action" | "completed_at" | "source_device_id" | "source_display_name" | "source_revision"> | null;
+  last_operation: LastOperation | null;
+  import_running: { operation: "import" | "restore"; percent: number } | null;
+  failure: OperationFailure | null;
   device_id: string;
   display_name: string;
   hardware_product: string;
@@ -63,6 +78,8 @@ export interface PluginStatus {
   has_default_client_id: boolean;
   downloads_dir: string;
   rollback_available: boolean;
+  /** The files Undo would restore. `import` is null when no finished import made that snapshot. */
+  undo: { saved_at: string; import: LastOperation | null } | null;
   pending_receipt: PullReceipt | null;
 }
 
@@ -166,6 +183,10 @@ export interface DiffItem {
   has_local_settings: boolean;
   settings_folder: string;
   settings_diff: SettingsDiffInfo;
+  /** A complete backup replaces the local folder. Otherwise the import merges into it. */
+  settings_complete?: boolean;
+  /** The local folder exists but can't be compared. */
+  settings_unreadable?: boolean;
   default_install_plugin: boolean;
   default_import_settings: boolean;
   default_uninstall_local: boolean;
@@ -200,6 +221,7 @@ export interface PullProgress {
   error: string;
   restart_scheduled: boolean;
   receipt?: PullReceipt;
+  failure?: OperationFailure;
 }
 
 export interface PushWarning {

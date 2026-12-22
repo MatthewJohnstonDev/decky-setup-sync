@@ -1,4 +1,6 @@
-import type { BackupVersion, DeviceManifest, DiffItem, DiffStatus, HeroicChoice, PluginStatus, PullSelection } from "../types";
+import type {
+  BackupVersion, DeviceManifest, DiffItem, DiffStatus, HeroicChoice, OperationFailure, PluginStatus, PullSelection,
+} from "../types";
 
 export const HEROIC_LABELS: Record<HeroicChoice, string> = {
   manual: "Manual Steam matches",
@@ -223,6 +225,9 @@ export function formatSettingsDiffDetails(item: DiffItem): string {
   if (!item.has_remote_settings) {
     return "No settings in snapshot";
   }
+  if (item.settings_unreadable) {
+    return "Local settings can't be compared · Unchecked by default";
+  }
   const { added, modified, removed, remote_file_count } = item.settings_diff;
   if (!item.settings_diff.differs) {
     return `${remote_file_count} settings file${remote_file_count === 1 ? "" : "s"} match`;
@@ -238,6 +243,32 @@ export function formatSettingsDiffDetails(item: DiffItem): string {
     parts.push(`-${removed.length} local extra`);
   }
   return parts.join(" · ");
+}
+
+/** What importing settings does to the local files. Must match how the backend applies them. */
+export function describeSettingsImport(item: DiffItem): string {
+  const { added, modified, removed } = item.settings_diff;
+  const files = (count: number) => `${count} local file${count === 1 ? "" : "s"}`;
+  const parts = [item.settings_complete ? "Replace settings" : "Merge settings"];
+  if (item.settings_unreadable) return [...parts, "Effect on local files unknown"].join(" · ");
+  if (modified.length) parts.push(`${files(modified.length)} overwritten`);
+  if (item.settings_complete && removed.length) parts.push(`${files(removed.length)} removed`);
+  if (added.length) parts.push(`${added.length} added`);
+  if (!item.settings_complete) parts.push("other local files kept");
+  return parts.join(" · ");
+}
+
+/** The review line for one plugin, risky or not. Empty when nothing is selected. */
+export function describeSelection(item: DiffItem, sel: PullSelection): string[] {
+  const action = installAction(item);
+  const target = action === "Install" || action === "Reinstall"
+    ? `${action} v${item.remote_version}` : `${action} from v${item.local_version} to v${item.remote_version}`;
+  return [
+    sel.install_plugin && target + (item.requires_root ? " (root)" : ""),
+    sel.import_settings && describeSettingsImport(item),
+    sel.portable?.length && "Queue for Heroic Integration: " + sel.portable.map(k => HEROIC_LABELS[k]).join(", "),
+    sel.uninstall_local && "Remove plugin · Keep its settings",
+  ].filter((part): part is string => Boolean(part));
 }
 
 /** Negative when the source version is older than the local one, NaN when they can't be compared. */
@@ -286,12 +317,16 @@ export function backupHealth(status: PluginStatus, now = Date.now()) {
   const linked = status.authenticated && status.repo_configured;
   const last = Date.parse(status.last_pushed_at) || 0;
   const checked = Math.max(last, status.last_checked * 1000 || 0);
-  const changed = (Date.parse(status.last_operation?.completed_at ?? "") || 0) > checked;
+  // Files left half-restored don't match the last backup either.
+  const changed = (Date.parse(status.last_operation?.completed_at ?? "") || 0) > checked
+    || status.failure?.outcome === "recovery";
   const attention = status.backup_failed || status.last_backup_warnings > 0;
   const message = status.backup_message;
-  const running = message === "Automatic backup in progress…";
+  const importing = status.import_running;
+  const running = !!importing || message === "Automatic backup in progress…";
   const waiting = message === "Waiting for external power.";
   const title = !linked ? (status.authenticated ? "Choose a private vault" : "Connect GitHub")
+    : importing ? `${importing.operation === "restore" ? "Restoring" : "Importing"}… ${importing.percent}%`
     : running ? "Backing up…" : attention ? "Needs your attention"
     : waiting ? "Waiting for external power" : changed ? "Local files changed"
     : !last ? "Vault connected" : status.automatic.enabled ? "Up to date" : "Backed up";
@@ -322,7 +357,7 @@ export function backupPrompt(status: PluginStatus, pluginsChosen: boolean) {
     description: [
       review && status.backup_message,
       review && status.missing_plugins.length > 0 && `Missing: ${status.missing_plugins.join(", ")}.`,
-      first && status.config_reset && "Your plugin exclusions were reset, so every plugin is included.",
+      first && status.config_reset && !status.excluded_plugins?.length && "Your plugin exclusions were reset, so every plugin is included.",
       first && SECRETS_WARNING,
       first && "To leave plugins out, use Settings → Plugins to back up.",
       review && "This replaces the latest backup in this device’s vault folder. You can still restore earlier versions from History.",
@@ -330,17 +365,32 @@ export function backupPrompt(status: PluginStatus, pluginsChosen: boolean) {
   };
 }
 
-export function undoLabel(status: PluginStatus) {
-  const operation = status.last_operation;
-  if (operation?.action !== "pull") return "Undo Last Import or Restore";
-  if (operation.source_revision) return "Undo Last Restore";
-  return "Undo Last Import";
+/** Name the import only when it made the snapshot Undo would restore. */
+export function undoLabel({ undo }: Pick<PluginStatus, "undo">) {
+  if (!undo?.import) return "Recover Previous Files";
+  return undo.import.source_revision ? "Undo Last Restore" : "Undo Last Import";
 }
 
-export function undoSource(status: PluginStatus) {
-  const operation = status.last_operation;
-  if (operation?.action !== "pull") return "Offline snapshot";
-  return [operation.source_revision ? "Version " + operation.source_revision.slice(0, 8)
-    : operation.source_display_name || operation.source_device_id,
-    operation.completed_at && formatRelativeTime(operation.completed_at)].filter(Boolean).join(" · ");
+export function undoSource({ undo }: Pick<PluginStatus, "undo">) {
+  if (!undo) return "";
+  const { saved_at, import: source } = undo;
+  if (!source) return "Saved before an import · " + formatRelativeTime(saved_at);
+  return [source.source_revision ? "Version " + source.source_revision.slice(0, 8)
+    : source.source_display_name || source.source_device_id,
+    source.completed_at && formatRelativeTime(source.completed_at)].filter(Boolean).join(" · ");
+}
+
+/** Lead with the state of the user's files, then give the reason. */
+export function describeFailure({ operation, outcome, error }: OperationFailure) {
+  const name = operation === "undo" ? "Undo" : operation === "restore" ? "Restore" : "Import";
+  if (outcome === "recovery") {
+    return { title: `${name} failed. Recovery needed`,
+      detail: `Some files could not be put back. Keep the recovery folder named here. ${error}` };
+  }
+  return {
+    title: outcome === "unchanged" ? `${name} stopped. No local files changed`
+      : operation === "undo" ? "Undo failed. Your current files were kept"
+      : `${name} failed. Your previous files were put back`,
+    detail: error,
+  };
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ConfirmModal, showModal } from "@decky/ui";
-import { getStatus, pushSnapshot, undoLastPull } from "../api";
+import { dismissFailure, getStatus, pushSnapshot, undoLastPull } from "../api";
 import type { PluginStatus } from "../types";
 import { backupPrompt, undoLabel, undoSource } from "../utils/syncHelpers";
 
@@ -9,6 +9,7 @@ export function createSyncSession(onStatus: (status: PluginStatus) => void) {
   let state = { status: null as PluginStatus | null, busy: "", error: "", warning: "", notice: "" };
   const listeners = new Set<(snapshot: typeof state) => void>();
   let timer: number | undefined;
+  let ticks = 0;
   let generation = 0;
   function update(change: Partial<typeof state>) {
     state = { ...state, ...change };
@@ -34,7 +35,11 @@ export function createSyncSession(onStatus: (status: PluginStatus) => void) {
     listeners.add(listener);
     listener(state);
     void refresh();
-    timer ??= window.setInterval(() => { if (state.status?.automatic.enabled) void refresh(); }, 10000);
+    // Follow a running import closely, since its wizard may be closed.
+    timer ??= window.setInterval(() => {
+      ticks++;
+      if (state.status?.import_running || (state.status?.automatic.enabled && ticks % 5 === 0)) void refresh();
+    }, 2000);
     return () => {
       listeners.delete(listener);
       if (!listeners.size) {
@@ -77,13 +82,22 @@ export function createSyncSession(onStatus: (status: PluginStatus) => void) {
       strOKButtonText="Undo & Restart" strCancelButtonText="Cancel"
       onOK={() => run("Restoring previous files…", async () => {
         const result = await undoLastPull(true);
-        if (!result.ok) throw Error(result.error || "Undo failed.");
+        if (!result.ok) {
+          await refresh();
+          // The status explains a failed Undo and keeps doing so after this screen closes.
+          if (state.status?.failure) return;
+          throw Error(result.error || "Undo failed.");
+        }
         update({ notice: result.restart_scheduled ? "Restarting Decky Loader…" : "Undo complete. Restart Decky Loader manually." });
         await refresh();
       })} />);
   }
-  return { snapshot: () => state, subscribe, refresh, run, backup, undo,
-    save: (status: PluginStatus) => update({ status, notice: "", warning: "", error: "" }) };
+  const dismiss = () => run("", async () => {
+    const outcome = state.status?.failure?.outcome;
+    if (outcome) update({ status: await dismissFailure(outcome) });
+  });
+  return { snapshot: () => state, subscribe, refresh, run, backup, undo, dismiss,
+    save: (status: PluginStatus, notice = "") => update({ status, notice, warning: "", error: "" }) };
 }
 
 export interface SyncProps { session: ReturnType<typeof createSyncSession> }

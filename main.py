@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,12 +32,19 @@ from py_modules.github_client import (
 )
 from py_modules.installer import (
     InstallError,
+    PreviewChangedError,
     apply_pull_plan,
+    destination_settings_hashes,
     restore_rollback_snapshot,
     trigger_detached_decky_restart,
 )
 from py_modules.packager import build_device_snapshot_files
 from py_modules.scanner import build_device_manifest, fetch_store_catalog, scan_local_plugins
+
+try:
+    import decky
+except ImportError:  # Tests run outside Decky Loader.
+    decky = None
 
 
 HISTORY_PAGE_SIZE = 5
@@ -87,6 +95,7 @@ class DeckySyncService:
             "error": "",
             "restart_scheduled": False,
         }
+        self._failure: dict[str, Any] | None = None
         self._history: BackupHistory | None = None
         self._preview: tuple[DeviceKey, str | None, dict[str, Any]] | None = None
 
@@ -102,7 +111,43 @@ class DeckySyncService:
               and status["next_check"] <= time.time()
               and status["automatic"]["power_only"] and not schedule.external_power()):
             status["backup_message"] = "Waiting for external power."
+        progress = self._pull_progress
+        running = progress["status"] == "running"
+        status["import_running"] = (
+            {"operation": progress.get("operation", "import"), "percent": progress["percent"]} if running else None
+        )
+        # Show recovery instructions after any newer failure is dismissed, even across restarts.
+        saved = self._failure or read_json_file(self.paths.recovery_path, None)
+        valid = isinstance(saved, dict) and all(isinstance(saved.get(k), str) for k in ("operation", "outcome", "error"))
+        status["failure"] = saved if valid and not running else None
         return status
+
+    def _record_failure(self, operation: str, exc: Exception) -> dict[str, Any]:
+        """Keep a failed import or Undo visible until dismissed, wherever the user is."""
+        outcome = getattr(exc, "outcome", "unchanged")
+        failure = {
+            "operation": operation,
+            "outcome": outcome,
+            "error": getattr(exc, "reason", "") or str(exc),
+            "stale": isinstance(exc, PreviewChangedError),
+            "failed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        self._failure = failure
+        if outcome == "recovery":
+            try:
+                atomic_write_json(self.paths.recovery_path, failure)
+                self._failure = None
+            except OSError:
+                pass  # The disk may be full. Keep it in memory instead.
+        return failure
+
+    def dismiss_failure(self, outcome: str) -> dict[str, Any]:
+        """Dismiss only the kind of failure the user saw. Recovery steps may be waiting behind it."""
+        if self._failure and self._failure["outcome"] == outcome:
+            self._failure = None
+        elif outcome == "recovery":
+            self.paths.recovery_path.unlink(missing_ok=True)
+        return self.get_status()
 
     def update_device_config(
         self,
@@ -111,6 +156,7 @@ class DeckySyncService:
         display_name: str | None = None,
         oauth_client_id: str | None = None,
         excluded_plugins: list[str] | None = None,
+        include_heroic: bool | None = None,
         automatic: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.config.save_config(
@@ -119,6 +165,7 @@ class DeckySyncService:
                 "display_name": display_name,
                 "oauth_client_id": oauth_client_id,
                 "excluded_plugins": excluded_plugins,
+                "include_heroic": include_heroic,
                 **({"automatic": automatic} if automatic is not None else {}),
             }
         )
@@ -361,6 +408,9 @@ class DeckySyncService:
             if (self.stopping.is_set() or self.config.load_config() != cfg
                     or (cfg["automatic"]["power_only"] and not schedule.external_power())):
                 return {"cancelled": True}
+        elif not packaged["included_count"]:
+            return {"ok": False, "error": "Select at least one plugin to back up. "
+                                          "The existing device backup was left unchanged."}
         # Closing Quick Access never forces a timestamp-only commit or postpones a
         # scheduled check when nothing changed. A due schedule covers both triggers.
         qam_only = automatic and (
@@ -372,6 +422,7 @@ class DeckySyncService:
             previous_digest=cfg["device_digest"],
             changes_only=automatic and (qam_only or cfg["automatic"]["changes_only"]),
             check_local_first=qam_only,
+            excluded_folders=effective_excluded,
             owner=cfg["repo_owner"],
             repo=cfg["repo_name"],
             branch=cfg["repo_branch"],
@@ -493,6 +544,7 @@ class DeckySyncService:
                 local_device=local_scan["device"],
                 local_plugins=local_scan["plugins"],
                 remote_snapshot=snapshot,
+                destination_hashes=destination_settings_hashes(self.paths, snapshot),
             )
             self._preview = (key, revision, snapshot)
             return {"ok": True, **diff}
@@ -508,21 +560,24 @@ class DeckySyncService:
         require_preview: bool = False,
         revision: str | None = None,
     ) -> dict[str, Any]:
+        operation = "restore" if revision else "import"
         if not self._operation_lock.acquire(blocking=False):
             error = "A backup, import or restore is already running."
-            self._pull_progress.update(status="failed", error=error, message=error)
+            self._pull_progress.update(status="failed", error=error, message=error,
+                                       failure=self._record_failure(operation, InstallError(error)))
             return {"ok": False, "error": error}
+        self._failure = None
         try:
             token = self._require_auth_token()
             cfg = self.config.load_config()
             preview = self._preview
             if revision is not None and remote_device_id != cfg["device_id"]:
-                raise InstallError("The device changed. Reopen History.")
+                raise PreviewChangedError("The device changed. Reopen History.")
             if preview and preview[:2] == (self._device_key(cfg, remote_device_id), revision):
                 self.github.assert_private_repo(token, cfg["repo_owner"], cfg["repo_name"])
                 snapshot = preview[2]
             elif require_preview or revision is not None:
-                raise InstallError("The vault or preview changed. Reopen the import wizard to review it again.")
+                raise PreviewChangedError("The vault or preview changed. Reopen the import wizard to review it again.")
             else:
                 snapshot = self.github.fetch_remote_device_snapshot(
                     token=token,
@@ -534,6 +589,7 @@ class DeckySyncService:
 
             self._pull_progress = {
                 "status": "running",
+                "operation": operation,
                 "phase": "starting",
                 "current": 0,
                 "total": max(1, len(selections)),
@@ -587,6 +643,7 @@ class DeckySyncService:
                 "message": str(exc),
                 "error": str(exc),
                 "restart_scheduled": False,
+                "failure": self._record_failure(operation, exc),
             }
             return {"ok": False, "error": str(exc)}
         finally:
@@ -599,10 +656,12 @@ class DeckySyncService:
         if not self._operation_lock.acquire(blocking=False):
             return {"ok": False, "error": "A backup, import or restore is already running."}
         try:
+            self._failure = None
             res = restore_rollback_snapshot(self.paths)
             res["restart_scheduled"] = trigger_restart and trigger_detached_decky_restart()
             return {"ok": True, **res}
-        except (InstallError, Exception) as exc:
+        except Exception as exc:
+            self._record_failure("undo", exc)
             return {"ok": False, "error": str(exc)}
         finally:
             self._operation_lock.release()
@@ -775,6 +834,7 @@ class Plugin:
             display_name=payload.get("display_name"),
             oauth_client_id=payload.get("oauth_client_id"),
             excluded_plugins=payload.get("excluded_plugins"),
+            include_heroic=payload.get("include_heroic"),
             automatic=payload.get("automatic"),
         )
         if "automatic" in payload:
@@ -843,6 +903,7 @@ class Plugin:
         svc = self._svc()
         svc._pull_progress = {
             "status": "running",
+            "operation": "restore" if revision else "import",
             "phase": "queued",
             "current": 0,
             "total": max(1, len(selections)),
@@ -852,17 +913,27 @@ class Plugin:
             "error": "",
             "restart_scheduled": False,
         }
-        self._pull_task = asyncio.create_task(
-            asyncio.to_thread(
-                svc.apply_pull,
-                remote_device_id=remote_device_id,
-                selections=selections,
-                trigger_restart=trigger_restart,
-                require_preview=True,
-                revision=revision,
-            )
-        )
+        self._pull_task = asyncio.create_task(self._run_pull(
+            remote_device_id=remote_device_id,
+            selections=selections,
+            trigger_restart=trigger_restart,
+            require_preview=True,
+            revision=revision,
+        ))
         return {"ok": True, "started": True}
+
+    async def _run_pull(self, **options: Any) -> dict[str, Any]:
+        result = await asyncio.to_thread(self._svc().apply_pull, **options)
+        if not result["ok"] and decky is not None:
+            # The wizard may be closed. Never put plugin paths into the notification.
+            try:
+                await decky.emit("import_failed", "restore" if options["revision"] else "import")
+            except Exception:
+                decky.logger.warning("Could not announce a failed import. Its status is still available.")
+        return result
+
+    async def dismiss_failure(self, outcome: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._svc().dismiss_failure, outcome)
 
     async def get_pull_progress(self) -> dict[str, Any]:
         return self._svc().get_pull_progress()

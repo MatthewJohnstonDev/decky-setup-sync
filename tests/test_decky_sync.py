@@ -664,8 +664,137 @@ class DeckySyncTestSuite(unittest.TestCase):
             self.assertEqual(path.parent.stat().st_ino, inode)
         self.assertFalse((paths.plugins_dir / "Custom-Sideload-Tool").exists())
         self.assertFalse((paths.all_settings_dir / "custom-sideload-tool").exists())
-        self.assertTrue(paths.rollback_available())
+        # Every file was put back, so there is nothing to undo.
+        self.assertFalse(paths.rollback_available())
         self.assertFalse(paths.receipt_path.exists())
+
+    def _import_then_fail_another(self):
+        """Import A removes a plugin. Import B, from another device, then fails."""
+        source, target = self._backup_pair()
+        removed = target.paths.plugins_dir / "Local-Only-Helper"
+        self.assertTrue(target.apply_pull(remote_device_id="source", trigger_restart=False, selections=[
+            {"folder_name": removed.name, "uninstall_local": True}])["ok"])
+        source.update_device_config(device_id="other", display_name="Other")
+        self.assertTrue(source.push_snapshot()["ok"])
+        return target, removed, dict(remote_device_id="other", trigger_restart=False, selections=[
+            {"folder_name": "SDH-CssLoader", "import_settings": True}])
+
+    def test_failed_import_keeps_the_previous_undo(self) -> None:
+        target, removed, options = self._import_then_fail_another()
+        archive = target.paths.rollback_archive_path
+        before = archive.read_bytes()
+        config = target.paths.all_settings_dir / "SDH-CssLoader" / "config.json"
+        with patch.object(installer, "atomic_write_json", side_effect=OSError("receipt failed")):
+            self.assertFalse(target.apply_pull(**options)["ok"])
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(list(archive.parent.iterdir()), [archive])
+        status = target.get_status()
+        self.assertEqual(status["undo"]["import"]["source_device_id"], "source")
+        self.assertEqual((status["failure"]["outcome"], status["failure"]["error"]), ("restored", "receipt failed"))
+        config.write_text('{"theme":"edited since"}')
+        with patch.object(target.github, "_transport", side_effect=AssertionError):
+            self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertTrue(removed.is_dir())
+        self.assertEqual(config.read_text(), '{"theme":"edited since"}')
+
+    def test_previous_undo_survives_a_snapshot_that_cannot_be_saved(self) -> None:
+        target, removed, options = self._import_then_fail_another()
+        archive = target.paths.rollback_archive_path
+        before = archive.read_bytes()
+        replace = os.replace
+
+        def fail_archive(src, dst, *args, **kwargs):
+            if Path(dst).name == archive.name:
+                raise OSError(errno.EIO, "archive replace failed")
+            return replace(src, dst, *args, **kwargs)
+
+        with patch("py_modules.installer.os.replace", side_effect=fail_archive):
+            self.assertFalse(target.apply_pull(**options)["ok"])
+        self.assertEqual(target.get_status()["failure"]["outcome"], "unchanged")
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(list(archive.parent.iterdir()), [archive])
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertTrue(removed.is_dir())
+
+    def test_failed_recovery_is_not_called_the_previous_import(self) -> None:
+        target, _, options = self._import_then_fail_another()
+        paths = target.paths
+        # Snapshot times have finer resolution than receipts, so keep the two imports apart.
+        receipt = json.loads(paths.receipt_path.read_text())
+        paths.receipt_path.write_text(json.dumps({**receipt, "completed_at": "2020-01-01T00:00:00Z"}))
+        exchange = installer._exchange_directories
+        swaps = []
+
+        def swap_once(staged, live):
+            swaps.append(live)
+            if len(swaps) > 1:
+                raise OSError("swap back failed")
+            exchange(staged, live)
+
+        with patch.object(installer, "_exchange_directories", side_effect=swap_once), \
+                patch.object(installer, "atomic_write_json", side_effect=OSError("receipt failed")):
+            self.assertIn("Automatic rollback failed", target.apply_pull(**options)["error"])
+        status = target.get_status()
+        self.assertTrue(status["rollback_available"])
+        self.assertIsNone(status["undo"]["import"])
+        self.assertEqual(status["failure"]["outcome"], "recovery")
+        folder = next(p for p in paths.rollback_archive_path.parent.iterdir() if p.is_dir())
+        self.assertIn(str(folder), status["failure"]["error"])
+        # The instructions outlive a restart and a newer failure, until the user dismisses them.
+        restarted = self._new_service("target", "Galileo")
+        self.assertEqual(restarted.get_status()["failure"], status["failure"])
+        self.assertFalse(restarted.apply_pull(remote_device_id="source", selections=[], require_preview=True)["ok"])
+        self.assertTrue(restarted.get_status()["failure"]["stale"])
+        for _ in range(2):  # A repeated dismissal must not clear steps the user has not seen.
+            self.assertEqual(restarted.dismiss_failure("unchanged")["failure"], status["failure"])
+        self.assertIsNone(restarted.dismiss_failure("recovery")["failure"])
+
+    def test_used_undo_is_not_offered_again(self) -> None:
+        _, target = self._backup_pair()
+        archive = target.paths.rollback_archive_path
+        options = dict(remote_device_id="source", trigger_restart=False,
+                       selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])
+        self.assertTrue(target.apply_pull(**options)["ok"])
+        self.assertEqual(target.get_status()["undo"]["import"]["source_display_name"], "Device source")
+        used = archive.read_bytes()
+        self.assertTrue(target.undo_last_pull(trigger_restart=False)["ok"])
+        self.assertFalse(archive.exists())
+        self.assertFalse(target.get_status()["rollback_available"])
+        # Earlier versions kept the archive after Undo.
+        archive.write_bytes(used)
+        archive.chmod(0o600)
+        os.utime(archive, (1, 1))
+        self.assertFalse(target.get_status()["rollback_available"])
+
+    def test_failed_import_stays_visible_after_the_wizard_closes(self) -> None:
+        _, target = self._backup_pair()
+        plugin = Plugin()
+        plugin._service = target
+        emitted = []
+
+        async def emit(*args):
+            emitted.append(args)
+
+        async def run():
+            started = await plugin.start_pull("source", [{"folder_name": "SDH-CssLoader", "import_settings": True}], False)
+            self.assertTrue(started["ok"])
+            # The import only starts at the next await.
+            self.assertEqual(target.get_status()["import_running"], {"operation": "import", "percent": 0})
+            await plugin._pull_task
+            return await plugin.get_status()
+
+        with patch("main.decky", SimpleNamespace(emit=emit)):
+            status = asyncio.run(run())  # No comparison was made, so there is nothing reviewed to apply.
+        self.assertEqual(emitted, [("import_failed", "import")])
+        self.assertIsNone(status["import_running"])
+        failure = status["failure"]
+        self.assertEqual((failure["operation"], failure["outcome"], failure["stale"]), ("import", "unchanged", True))
+        self.assertEqual(target.get_pull_progress()["failure"], failure)
+        self.assertTrue(target.compute_diff("source")["ok"])
+        self.assertTrue(target.apply_pull(
+            remote_device_id="source", trigger_restart=False, require_preview=True,
+            selections=[{"folder_name": "SDH-CssLoader", "import_settings": True}])["ok"])
+        self.assertIsNone(target.get_status()["failure"])
 
     def test_failed_import_rollback_keeps_settings_saved_after_snapshot(self) -> None:
         _, target = self._backup_pair()
@@ -1403,6 +1532,82 @@ class DeckySyncTestSuite(unittest.TestCase):
             self.assertFalse(source.push_snapshot()["ok"])
         devices = source.list_remote_devices()["devices"]
         self.assertEqual(devices[0]["plugin_count"], 3)
+
+    def test_backup_without_any_plugins_is_refused(self) -> None:
+        source, _ = self._backup_pair()
+        source.update_device_config(excluded_plugins=["PowerTools"])
+        folders = [plugin["folder_name"] for plugin in source.scan_local_plugins()["plugins"]]
+        commits = len(self.gh_server.commits)
+        self.assertIn("at least one plugin", source.push_snapshot(folders)["error"])
+        self.assertEqual(len(self.gh_server.commits), commits)
+        self.assertEqual(source.list_remote_devices()["devices"][0]["plugin_count"], 3)
+        self.assertEqual(source.get_status()["excluded_plugins"], ["PowerTools"])
+
+    def test_selection_can_be_saved_without_a_backup(self) -> None:
+        source, _ = self._backup_pair()
+        commits = len(self.gh_server.commits)
+        with patch.object(source.github, "_transport", side_effect=AssertionError):
+            status = source.update_device_config(excluded_plugins=["PowerTools"], include_heroic=True)
+        self.assertEqual((status["excluded_plugins"], status["include_heroic"]), (["PowerTools"], True))
+        self.assertEqual(len(self.gh_server.commits), commits)
+        self.assertFalse(source.update_device_config(include_heroic=False)["include_heroic"])
+        # The next automatic backup follows the saved selection instead of reporting a missing plugin.
+        status = source.update_device_config(automatic={"enabled": True, "power_only": False})
+        with patch("main.time.time", return_value=status["next_check"]):
+            self.assertIsNone(source.run_due_backup(self.fail))
+        self.assertEqual(len(self.gh_server.commits), commits + 1)
+        status = source.get_status()
+        self.assertFalse(status["backup_review"])
+        self.assertEqual(status["last_backup_count"], 2)
+        # A plugin that was not excluded still needs review.
+        (source.paths.plugins_dir / "Custom-Sideload-Tool/plugin.json").unlink()
+        with patch("main.time.time", return_value=status["next_check"]):
+            source.run_due_backup(self.fail)
+        self.assertEqual(source.get_status()["missing_plugins"], ["Custom-Sideload-Tool"])
+
+    def test_saving_a_selection_does_not_resume_backups_after_a_reset(self) -> None:
+        source, _ = self._backup_pair()
+        source.paths.config_path.write_bytes(b"")
+        self.assertTrue(source.quick_connect_pat("ghp_mock_secret")["ok"])
+        source.update_device_config(automatic={"enabled": True, "power_only": False})
+        self.assertTrue(source.update_device_config(excluded_plugins=["PowerTools"])["config_reset"])
+        self.assertIn("were reset", source.run_due_backup(self.fail))
+
+    def test_preview_counts_settings_left_by_a_missing_plugin(self) -> None:
+        _, target = self._backup_pair()
+        folder = target.paths.all_settings_dir / "PowerTools"
+        folder.mkdir()
+        (folder / "myprofile.json").write_text("{}")
+        (folder / "profiles.json").write_text('{"old":true}')
+
+        def preview():
+            return next(i for i in target.compute_diff("source")["items"] if i["folder_name"] == "PowerTools")
+
+        item = preview()
+        self.assertEqual(item["status"], "missing_locally")
+        self.assertTrue(item["has_local_settings"] and item["settings_complete"])
+        diff = item["settings_diff"]
+        self.assertEqual((diff["added"], diff["modified"], diff["removed"]), ([], ["profiles.json"], ["myprofile.json"]))
+        self.assertTrue(target.apply_pull(
+            remote_device_id="source", trigger_restart=False, require_preview=True,
+            selections=[{"folder_name": "PowerTools", "import_settings": True}])["ok"])
+        self.assertEqual([p.name for p in folder.iterdir()], ["profiles.json"])
+        # A folder that cannot be compared is never selected by default.
+        shutil.rmtree(folder)
+        folder.symlink_to(self.tmp_path)
+        item = preview()
+        self.assertTrue(item["settings_unreadable"])
+        self.assertFalse(item["default_import_settings"])
+
+    def test_preview_compares_the_folder_the_import_writes(self) -> None:
+        source, target = self._backup_pair()
+        # The same plugin keeps its settings under a different name on each device.
+        settings = source.paths.all_settings_dir
+        (settings / "SDH-CssLoader").rename(settings / "sdh-cssloader")
+        self.assertTrue(source.push_snapshot()["ok"])
+        item = next(i for i in target.compute_diff("source")["items"] if i["folder_name"] == "SDH-CssLoader")
+        self.assertEqual(item["settings_folder"], "sdh-cssloader")
+        self.assertEqual((item["settings_diff"]["local_file_count"], item["settings_diff"]["modified"]), (0, []))
 
     def test_battery_tracker_warns_across_models_even_for_old_backups(self):
         source, target = self._backup_pair()

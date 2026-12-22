@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { DialogButton, Focusable, Tabs, type TabsProps } from "@decky/ui";
+import { FiAlertTriangle } from "react-icons/fi";
 import { dashboardState, listRemoteDevices } from "../api";
 import type { DeviceManifest } from "../types";
-import { backupHealth } from "../utils/syncHelpers";
+import { backupHealth, describeFailure } from "../utils/syncHelpers";
 import { HistoryTab } from "./HistoryTab";
 import { HomeTab } from "./HomeTab";
 import { InlineSpinner } from "./InlineSpinner";
@@ -59,6 +60,7 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
   </div>;
 
   const health = backupHealth(status);
+  const failure = status.failure && describeFailure(status.failure);
   const canBackUp = linked && !busy && !health.running;
   const showTab = (id: string) => {
     dashboardState.tab = id;
@@ -67,6 +69,11 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
   const page = (content: React.ReactNode) => <div className="dks-column dks-tab">
     {(error || warning || notice) && <div className={"dks-notice " + (error ? "is-error" : warning ? "is-warn" : "is-ok")} role="status">
       <span>{[notice, warning, error].filter(Boolean).join(" ")}</span>
+    </div>}
+    {failure && <div className="dks-notice is-error" role="status">
+      <FiAlertTriangle size={22} />
+      <span><strong>{failure.title}</strong><div>{failure.detail}</div></span>
+      <DialogButton className="dks-button" disabled={!!busy} onClick={session.dismiss}>Dismiss</DialogButton>
     </div>}
     {content}
   </div>;
@@ -84,7 +91,7 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
         { id: "home", title: "Home", content: page(<HomeTab session={session} status={status} busy={busy}
           devices={devices} devicesError={devicesError} loading={loadingDevices} onRefresh={loadDevices} />) },
         { id: "history", title: "History", content: page(<HistoryTab key={vault + status.last_pushed_at}
-          status={status} busy={!!busy} onUndo={session.undo} />) },
+          status={status} busy={!!busy || health.running} onUndo={session.undo} />) },
         { id: "settings", title: "Settings", content: page(<SettingsTab session={session} status={status} busy={!!busy} />) },
       ]} />
     </Focusable>

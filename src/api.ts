@@ -8,6 +8,7 @@ import type {
   DeviceDiffResponse,
   DeviceManifest,
   GitHubPrivateRepo,
+  OperationFailure,
   PluginStatus,
   PullProgress,
   PullSelection,
@@ -21,6 +22,8 @@ export const PULL_WIZARD_ROUTE = "/decky-sync/pull";
 export const pullWizardState: {
   selectedRemoteDeviceId: string;
   backup?: BackupVersion;
+  /** The wizard is showing an import, so its outcome needs no notification. */
+  applying?: boolean;
 } = {
   selectedRemoteDeviceId: "",
 };
@@ -47,6 +50,7 @@ export async function updateDeviceConfig(updates: {
   display_name?: string;
   oauth_client_id?: string;
   excluded_plugins?: string[];
+  include_heroic?: boolean;
   automatic?: PluginStatus["automatic"];
 }): Promise<PluginStatus> {
   return call<[typeof updates], PluginStatus>("update_device_config", updates);
@@ -209,6 +213,10 @@ export async function undoLastPull(
     "undo_last_pull",
     triggerRestart
   );
+}
+
+export async function dismissFailure(outcome: OperationFailure["outcome"]): Promise<PluginStatus> {
+  return call<[string], PluginStatus>("dismiss_failure", outcome);
 }
 
 export async function acknowledgePullReceipt(): Promise<{ ok: boolean }> {

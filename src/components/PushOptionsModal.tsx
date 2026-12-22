@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { DialogButton, DialogCheckbox, Focusable, ModalRoot } from "@decky/ui";
-import { canExportHeroic } from "../api";
-import type { ScannedPlugin } from "../types";
+import { canExportHeroic, updateDeviceConfig } from "../api";
+import type { PluginStatus, ScannedPlugin } from "../types";
 import { SECRETS_WARNING } from "../utils/syncHelpers";
 
 interface PushOptionsModalProps {
@@ -9,7 +9,8 @@ interface PushOptionsModalProps {
   plugins: ScannedPlugin[];
   initialExcluded: string[];
   initialHeroic: boolean;
-  onPushSelected: (excludedFolders: string[], includeHeroic: boolean) => void;
+  onSaved: (status: PluginStatus, notice?: string) => void;
+  onBackUp: (excludedFolders: string[], includeHeroic: boolean) => void;
 }
 
 export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
@@ -17,8 +18,11 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
   plugins,
   initialExcluded,
   initialHeroic,
-  onPushSelected,
+  onSaved,
+  onBackUp,
 }) => {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [includeHeroic, setIncludeHeroic] = useState(initialHeroic);
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set(initialExcluded));
 
@@ -36,19 +40,36 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
 
   const includedCount = plugins.filter((p) => !excluded.has(p.folder_name)).length;
 
+  const save = async (backUp: boolean) => {
+    const folders = Array.from(excluded);
+    const heroic = includeHeroic && plugins.some(p => p.heroic && !excluded.has(p.folder_name));
+    setSaving(true);
+    setError("");
+    try {
+      // Save first, so a cancelled or failed backup never loses the selection.
+      const status = await updateDeviceConfig({ excluded_plugins: folders, include_heroic: heroic });
+      onSaved(status, backUp ? "" : "Selection saved. It applies from the next backup.");
+      closeModal?.();
+      if (backUp) onBackUp(folders, heroic);
+    } catch {
+      setError("Could not save the selection. Try again.");
+      setSaving(false);
+    }
+  };
+
   return (
     <ModalRoot onCancel={closeModal} closeModal={closeModal}>
       <div style={{ padding: "8px 4px", minWidth: "460px", maxWidth: "600px" }}>
         <div style={{ fontSize: "19px", fontWeight: 700, marginBottom: "6px" }}>
-          Choose Plugins to Include in Backup
+          Plugins to Back Up
         </div>
         <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "12px" }}>
-          Unchecked plugins are excluded from this device&apos;s backup folder in GitHub. {SECRETS_WARNING}
+          Unchecked plugins are left out of future backups from this device. {SECRETS_WARNING}
         </div>
 
         <div
           style={{
-            maxHeight: "340px",
+            maxHeight: "min(340px, 40vh)",
             overflowY: "auto",
             border: "1px solid rgba(255,255,255,0.1)",
             borderRadius: "6px",
@@ -102,15 +123,15 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
           })}
         </div>
 
+        <div role="status" style={{ fontSize: "13px", marginBottom: "8px", color: error ? "#ffadad" : includedCount ? "#b8c6d1" : "#ffcf7c" }}>
+          {error || (includedCount ? `${includedCount} of ${plugins.length} plugins selected` : "Select at least one plugin.")}
+        </div>
         <Focusable flow-children="row" style={{ display: "flex", gap: "10px" }}>
-          <DialogButton
-            onClick={() => {
-              closeModal?.();
-              onPushSelected(Array.from(excluded), includeHeroic && plugins.some(p => p.heroic && !excluded.has(p.folder_name)));
-            }}
-            style={{ flex: 2 }}
-          >
-            Backup Selected ({includedCount}/{plugins.length})
+          <DialogButton onClick={() => save(true)} disabled={saving || !includedCount} style={{ flex: 2 }}>
+            Save &amp; Back Up
+          </DialogButton>
+          <DialogButton onClick={() => save(false)} disabled={saving || !includedCount} style={{ flex: 1 }}>
+            Save
           </DialogButton>
           <DialogButton onClick={closeModal} style={{ flex: 1 }}>
             Cancel

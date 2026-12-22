@@ -68,7 +68,7 @@ export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devic
     <div className={"dks-hero" + (health.attention ? " is-attention" : "")}>
       <DeviceArt handheld={isHandheld(status.hardware_product)} />
       <strong className={"dks-line " + (busy ? "is-info" : tone)}>
-        {busy ? <InlineSpinner /> : health.linked ? <Icon size={17} /> : <FaGithub size={17} />}
+        {busy || health.running ? <InlineSpinner /> : health.linked ? <Icon size={17} /> : <FaGithub size={17} />}
         <span className="dks-dots"><span>{busy || health.title}</span>
           {!busy && health.healthy && health.detail !== health.lastBackup && <span>{health.detail}</span>}</span>
       </strong>

@@ -18,8 +18,9 @@ export const SettingsTab: React.FC<SyncProps & { status: PluginStatus; busy: boo
 
   const choosePlugins = () => session.run("Checking installed plugins…", async () => {
     const { plugins } = await scanLocalPlugins();
+    if (!plugins.length) throw Error("No installed plugins found. Open Plugins to back up to scan again.");
     showModal(<PushOptionsModal plugins={plugins} initialExcluded={status.excluded_plugins}
-      initialHeroic={status.include_heroic} onPushSelected={session.backup} />);
+      initialHeroic={status.include_heroic} onSaved={session.save} onBackUp={session.backup} />);
   });
   const signOut = () => showModal(<ConfirmModal strTitle="Sign out of GitHub?"
     strDescription="This turns off automatic backups on this device. Backups in your vault stay there."
@@ -36,8 +37,8 @@ export const SettingsTab: React.FC<SyncProps & { status: PluginStatus; busy: boo
       {linked && <>
         <Entry icon={<FiSliders size={20} />} title="Plugins to back up" disabled={busy}
           detail={status.include_heroic
-            ? "Includes Heroic matches and collections · Runs a backup when saved"
-            : "Choose plugins and optional Heroic data, then back up"}
+            ? "Includes Heroic matches and collections"
+            : "Choose plugins and optional Heroic data"}
           end={excluded ? `${excluded} excluded` : "All plugins"} onClick={choosePlugins} />
         <Entry icon={<FiRepeat size={20} />} title="Automatic backups" disabled={busy}
           detail={status.automatic.enabled ? automaticBackupLabel(status) : "Back up on a schedule or when Quick Access closes"}

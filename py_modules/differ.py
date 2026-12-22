@@ -40,8 +40,13 @@ def compute_device_diff(
     local_device: dict[str, Any],
     local_plugins: list[dict[str, Any]],
     remote_snapshot: dict[str, Any],
+    destination_hashes: dict[str, dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
-    """Compare remote device snapshot against local plugins and classify every item."""
+    """Compare remote device snapshot against local plugins and classify every item.
+
+    destination_hashes holds the current files of the settings folder each plugin's import
+    would write, by plugin folder. None means the folder exists but could not be read.
+    """
     remote_device = remote_snapshot.get("device") or {}
     remote_plugins = remote_snapshot.get("plugins") or []
 
@@ -71,8 +76,12 @@ def compute_device_diff(
         )
         block_default = sensitive and hw_mismatch
 
+        local_hashes: dict[str, str] | None = local.get("settings_hashes", {}) if local else {}
+        if destination_hashes and folder_name in destination_hashes:
+            local_hashes = destination_hashes[folder_name]
+        unreadable = local_hashes is None
         settings_diff = _compute_settings_file_diff(
-            local.get("settings_hashes", {}) if local else {},
+            local_hashes or {},
             remote.get("settings_hashes", {}),
         )
         if not remote.get("settings_complete"):
@@ -105,6 +114,8 @@ def compute_device_diff(
             default_install = False
             default_import_settings = False
 
+        if unreadable:
+            default_import_settings = False  # The effect is unknown, so leave the choice to the user.
         if additional and status == "identical":
             status = "settings_differ"
         counts[status] += 1
@@ -130,7 +141,9 @@ def compute_device_diff(
                 "portable_counts": counts_by_kind,
                 "portable_defaults": [] if block_default else [k for k in additional if k != "hidden"],
                 "has_remote_settings": remote_has_settings,
-                "has_local_settings": bool(local.get("has_settings")) if local else False,
+                "has_local_settings": unreadable or bool(local_hashes),
+                "settings_complete": bool(remote.get("settings_complete")),
+                "settings_unreadable": unreadable,
                 "settings_folder": remote.get("settings_folder") or folder_name,
                 "settings_diff": settings_diff,
                 "default_install_plugin": default_install and can_install,

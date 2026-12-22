@@ -516,6 +516,7 @@ class GitHubClient:
         previous_digest: str = "",
         changes_only: bool = False,
         check_local_first: bool = False,
+        excluded_folders: list[str] | None = None,
     ) -> dict[str, Any]:
         """Atomically replace devices/<device_id>/ in a single Git commit."""
         device_prefix = f"devices/{device_id}/"
@@ -554,7 +555,10 @@ class GitHubClient:
             if (not previous_backup or path not in original
                     or (previous_digest and device_digest(original) != previous_digest)):
                 raise BackupDeferred("Check this device folder and make a manual backup first.", review=True)
-            missing = original.keys() - snapshot_files.keys()
+            # Leaving out a plugin the user excluded is deliberate. Anything else needs review.
+            excluded = tuple(f"{device_prefix}plugins/{name}/" for name in excluded_folders or ())
+            expected = {key: sha for key, sha in original.items() if not key.startswith(excluded)}
+            missing = expected.keys() - snapshot_files.keys()
             removed = sorted(key.split("/")[3] for key in missing
                              if key.endswith("/meta.json") and key.count("/") == 4)
             if removed:
@@ -564,7 +568,7 @@ class GitHubClient:
             def settings_owners(files: dict[str, str]) -> set[str]:
                 return {key.split("/settings/", 1)[0] for key in files if "/settings/" in key}
 
-            missing_settings = settings_owners(original) - settings_owners(hashes)
+            missing_settings = settings_owners(expected) - settings_owners(hashes)
             if missing_settings:
                 raise BackupDeferred("A plugin’s settings are missing. Review them and back up manually.",
                                      review=True,

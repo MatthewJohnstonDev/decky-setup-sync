@@ -35,6 +35,7 @@ from .config import (
     valid_store_artifact,
 )
 from .github_client import GitHubClient
+from .packager import compute_settings_hashes
 
 try:
     import decky
@@ -46,7 +47,21 @@ ProgressCb = Callable[[dict[str, Any]], None]
 
 
 class InstallError(Exception):
-    """Raised when staging, verification, or applying a pull fails."""
+    """Raised when staging, verification, or applying a pull fails.
+
+    outcome says what happened to the local files: "unchanged", "restored" after a
+    clean rollback, or "recovery" when putting them back failed too. reason is the
+    original problem, without the outcome repeated in the message.
+    """
+
+    def __init__(self, message: str, *, outcome: str = "unchanged", reason: str = "") -> None:
+        super().__init__(message)
+        self.outcome = outcome
+        self.reason = reason or message
+
+
+class PreviewChangedError(InstallError):
+    """The reviewed comparison no longer matches the vault or device."""
 
 
 def sanitize_folder_name(name: str) -> str:
@@ -306,6 +321,30 @@ def _archive_tree(tar: tarfile.TarFile, parent: Path, name: str, prefix: str) ->
     return True
 
 
+def destination_settings_hashes(
+    paths: DeckyPaths, remote_snapshot: dict[str, Any],
+) -> dict[str, dict[str, str] | None]:
+    """Hash the settings folders an import would write to, including those of missing plugins.
+
+    None marks a folder that exists but cannot be compared, such as a link.
+    """
+    result: dict[str, dict[str, str] | None] = {}
+    for remote in remote_snapshot.get("plugins") or []:
+        name = remote["folder_name"]
+        folder = str(remote.get("settings_folder") or name)
+        if not remote.get("settings_hashes") or portable.protected_settings(
+                folder, name, remote.get("package_name"), remote.get("display_name")):
+            continue
+        try:
+            if sanitize_folder_name(folder).lower() in SELF_PLUGIN_NAMES:
+                raise InstallError("Cannot import Decky Sync settings.")
+            local = paths.all_settings_dir / folder
+            result[name] = compute_settings_hashes(local) if os.path.lexists(local) else {}
+        except (InstallError, OSError):
+            result[name] = None
+    return result
+
+
 def _copy_tree(parent: Path, name: str, dest: Path) -> None:
     """Copy a local settings tree into private staging, keeping links as links."""
     top = _open_tree(parent, name, "settings")
@@ -378,7 +417,10 @@ def _write_snapshot(
     affected_plugins: list[str],
     affected_settings: list[str],
     remote_device_id: str,
+    *,
+    keep_previous: Path | None = None,
 ) -> None:
+    """Replace the Undo archive. keep_previous receives the one it replaces, if any."""
     plugins, settings, private = dirs
     # Decky Sync never restores itself, so keep it out of the manifest too.
     affected_plugins = sorted(
@@ -419,6 +461,9 @@ def _write_snapshot(
     try:
         with stream, tarfile.open(fileobj=stream, mode="w:gz") as tar:
             write_archive(tar)
+        if keep_previous is not None and os.path.lexists(archive_path):
+            # A link, not a move, so a failed replace below leaves the earlier archive in place.
+            os.link(archive_path, keep_previous, follow_symlinks=False)
         os.replace(stream.name, archive_path)
     finally:
         Path(stream.name).unlink(missing_ok=True)
@@ -595,9 +640,19 @@ def _restore_snapshot(
                 recovery_dir = paths.rollback_archive_path.parent / stage.name
                 raise InstallError(
                     f"Undo failed: {exc}. Restoring the current files also failed: {recovery_error}. "
-                    f"Recovery files were kept in {recovery_dir}. The offline rollback archive is still available."
+                    f"Recovery files were kept in {recovery_dir}. The offline rollback archive is still available.",
+                    outcome="recovery",
                 ) from exc
-            raise InstallError(f"Undo failed: {exc}. The current files were kept.") from exc
+            raise InstallError(f"Undo failed: {exc}. The current files were kept.",
+                               outcome="restored", reason=str(exc)) from exc
+        if write_receipt:
+            # Its files are live again. A second Undo would only overwrite newer edits.
+            try:
+                archive.unlink()
+            except OSError as exc:
+                # The receipt already marks this archive as used.
+                if decky is not None:
+                    decky.logger.warning(f"Could not remove the used Undo archive (errno {exc.errno}).")
     return receipt
 
 
@@ -809,9 +864,11 @@ def apply_pull_plan(
         if not affected_plugins and not affected_settings:
             raise InstallError("No changes selected. The previous rollback snapshot was kept.")
         emit("backup", step, total_steps, "Creating offline rollback snapshot")
-        _write_snapshot(dirs, affected_plugins, affected_settings, remote_device_id)
+        previous_archive = staging_root / ROLLBACK_ARCHIVE
+        _write_snapshot(dirs, affected_plugins, affected_settings, remote_device_id,
+                        keep_previous=previous_archive)
         # Reverse live changes in LIFO order without needing space to unpack the
-        # archive. The protected snapshot remains available for offline Undo.
+        # archive. The protected snapshot covers a crash or a failed reversal.
         rollback = ExitStack()
         step += 1
 
@@ -874,15 +931,23 @@ def apply_pull_plan(
             raise
         try:
             rollback.close()
+            # This import left nothing to undo, so offer the earlier Undo again. Keep the
+            # new snapshot unless every live file was put back.
+            if os.path.lexists(previous_archive):
+                os.replace(previous_archive, private / ROLLBACK_ARCHIVE)
+            else:
+                (private / ROLLBACK_ARCHIVE).unlink()
         except Exception as recovery_error:
             # Keep files saved after the snapshot, but still close the pinned directories.
             stage_cleanup.pop_all()
             recovery_dir = paths.rollback_archive_path.parent / staging_root.name
             raise InstallError(
                 f"Pull failed: {exc}. Automatic rollback failed: {recovery_error}. "
-                f"Recovery files were kept in {recovery_dir}. The offline rollback archive is still available."
+                f"Recovery files were kept in {recovery_dir}. The offline rollback archive is still available.",
+                outcome="recovery",
             ) from exc
-        raise InstallError(f"Pull failed: {exc}. Restored the pre-pull files.") from exc
+        raise InstallError(f"Pull failed: {exc}. Restored the pre-pull files.",
+                           outcome="restored", reason=str(exc)) from exc
     finally:
         resources.close()
 

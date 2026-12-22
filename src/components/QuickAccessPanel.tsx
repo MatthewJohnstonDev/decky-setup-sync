@@ -2,7 +2,7 @@ import React from "react";
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { FiCheckCircle, FiClock, FiMaximize, FiRepeat, FiRotateCcw, FiUploadCloud } from "react-icons/fi";
 import { DASHBOARD_ROUTE, dashboardState } from "../api";
-import { backupFrequency, backupHealth, undoLabel, undoSource } from "../utils/syncHelpers";
+import { backupFrequency, backupHealth, describeFailure, undoLabel, undoSource } from "../utils/syncHelpers";
 import { InlineSpinner } from "./InlineSpinner";
 import { SyncProps, useSync } from "./useSync";
 
@@ -15,6 +15,7 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
     {error ? <ButtonItem onClick={session.refresh} description={error}>Retry</ButtonItem> : <InlineSpinner />}
   </PanelSectionRow></PanelSection>;
   const health = backupHealth(status);
+  const failure = status.failure && describeFailure(status.failure);
   const open = () => {
     dashboardState.tab = "home";
     // Navigation must happen before closing the overlay in desktop Big Picture.
@@ -27,7 +28,7 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
         <div style={{ width: "100%", overflowWrap: "anywhere", fontSize: "14px", lineHeight: 1.65, color: "#c5d8e8" }}>
           <div style={{ fontSize: "18px", fontWeight: 700, color: "white", marginBottom: "8px" }}>{status.display_name}</div>
           <strong style={{ ...line, color: health.attention ? "#ffcf7c" : health.healthy ? "#74ebbb" : "#b7e3ff" }}>
-            {busy ? <InlineSpinner /> : health.healthy && <FiCheckCircle />}
+            {busy || health.running ? <InlineSpinner /> : health.healthy && <FiCheckCircle />}
             <span>{busy || health.title}</span>
           </strong>
           {health.linked ? <>
@@ -39,8 +40,12 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
           {notice && <div>{notice}</div>}
           {warning && <div style={{ color: "#ffcf7c" }}>{warning}</div>}
           {error && <div style={{ color: "#ffadad" }}>{error}</div>}
+          {failure && <div style={{ color: "#ffadad" }}><strong>{failure.title}.</strong> {failure.detail}</div>}
         </div>
       </PanelSectionRow>
+      {failure && <PanelSectionRow>
+        <ButtonItem layout="below" disabled={!!busy} onClick={session.dismiss}>Dismiss</ButtonItem>
+      </PanelSectionRow>}
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={open}>
           <span style={label}>
@@ -57,7 +62,7 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
       </PanelSectionRow>}
     </PanelSection>
     {status.rollback_available && <PanelSection><PanelSectionRow>
-      <ButtonItem layout="below" description={undoSource(status)} onClick={session.undo} disabled={!!busy}>
+      <ButtonItem layout="below" description={undoSource(status)} onClick={session.undo} disabled={!!busy || health.running}>
         <span style={label}><FiRotateCcw /> {undoLabel(status)}</span>
       </ButtonItem>
     </PanelSectionRow></PanelSection>}

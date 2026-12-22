@@ -21,7 +21,7 @@ A **Decky Loader (v3.1.10+)** plugin for SteamOS devices that snapshots your ins
 - **Full-Screen Interface**: **Home** shows whether this device is backed up and which devices you can import from. **History** holds earlier backups and Undo. **Settings** covers plugin selection, automatic backups, the vault and the device's identity. Switch tabs with L1/R1. Quick Access keeps the backup status, **Back Up Now** and Undo.
 - **Controller-Friendly Import Wizard**: Compares another device's backup with this one and lists plugins that are missing, have a different version or have different settings. Install plugins and import settings independently. Downgrades are marked. Plugins found only on this device stay unless you choose to remove them.
 - **Hardware Mismatch Protection**: Hardware-sensitive plugins (Battery Tracker, PowerTools, SimpleDeckyTDP, Decky-Undervolt, etc.) are flagged `hardware_sensitive: true` and default to **unchecked** with a warning badge when pulling from a different hardware product (e.g., `Galileo` vs `Jupiter`).
-- **Pre-Pull Rollback Snapshot**: Before applying an import, Decky Sync saves the affected files in `$DECKY_HOME/plugins/.decky-sync/local-rollback.tar.gz`. It restores them if the import fails and offers one-click offline Undo after success.
+- **Pre-Pull Rollback Snapshot**: Before applying an import, Decky Sync saves the affected files in `$DECKY_HOME/plugins/.decky-sync/local-rollback.tar.gz`. It restores them if the import fails and offers one-click offline Undo after success. A failed import that was fully reversed keeps the Undo from the import before it.
 
 ## Security Model & Why `"flags": ["root"]` Is Required
 
@@ -33,7 +33,7 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 **`flags: ["root"]` Justification (for Store Review):**
 - Reading and restoring settings/plugin directories owned by both `root` and the Deck user inside `$DECKY_HOME/plugins/` and `$DECKY_HOME/settings/`.
 - Keeping each plugin directory and its top-level `plugin.json` owned by `root:root` with mode `0755` on import and restore. Other files belong to root for plugins declaring `"root"` and to the Deck user otherwise.
-- Protecting staged files and the Undo archive in a root-only directory (`0700`). Older archives in the user-writable runtime directory are left untouched and cannot be used for Undo. A successful import creates a new protected snapshot.
+- Protecting staged files and the Undo archive in a root-only directory (`0700`). Older archives in the user-writable runtime directory are left untouched and cannot be used for Undo. Each import creates a new protected snapshot, which is removed once Undo has used it.
 - Import and Undo need Decky Loader v3.1.10 or later. Earlier releases give the Deck user ownership of `$DECKY_HOME/plugins/` at every start, so Decky Sync cannot protect its staging there and stops with "Unsafe Decky plugins directory permissions." Backup still works. Update Decky Loader to fix it.
 - Restarting `plugin_loader.service` cleanly after applying pulled plugins and settings.
 
@@ -67,6 +67,8 @@ keeps that backup and stops. Check **Settings → Device name and folder** on bo
 before retrying. Each device needs its own ID.
 
 The wizard compares saved file hashes and shows counts of new, changed and local-only settings files.
+It checks the folder the import would write to, even if the plugin is not installed. Review shows whether
+settings are replaced or merged and how many local files are overwritten or removed.
 It downloads selected settings when you apply the import. Battery Tracker stays visible but unchecked
 on different hardware, including when you press **Y** (Recommended) with an older backup.
 Older backups without hashes may need extra downloads during comparison. A checksum mismatch stops
@@ -75,6 +77,8 @@ the import before any local files change.
 Settings imports preserve local files that are absent from incomplete or legacy backups. Complete settings backups replace the local settings directory. Vault backups skip symbolic links. Offline Undo preserves nested links in local plugin and settings folders, including absolute and dangling links, and saves hard links as regular files. Import and Undo reject a symbolic link in place of a plugin's top-level `plugin.json`. An import stops if it would write through a link while merging settings.
 
 If Undo fails, Decky Sync tries to put the current files back. If that recovery also fails, the error shows the root-only folder holding the recovery files. Keep that folder until you have recovered your changes. The offline snapshot only contains files from before the import.
+
+You can leave the wizard while an import runs. Quick Access and the full-screen interface show its progress, and keep a failure visible until you dismiss it.
 
 Only use a vault whose writers you trust. Anyone who can read it can see backed-up settings, and imported plugins can run with root access. Store downloads require an HTTPS link and a SHA-256 checksum. If an older backup lacks these, make a fresh backup on the source device.
 
@@ -108,7 +112,8 @@ unchanged scheduled backups. Any successful upload restarts the schedule interva
   count as plugged in. Decky Sync checks for overdue work within a minute of waking while Decky is running.
   Quick Access can stay closed.
 - Automatic backups use your saved exclusions. **New plugins and their settings are included unless excluded.**
-  Settings can contain secrets. To change the selection, use **Settings → Plugins to back up** before enabling automatic backups.
+  Settings can contain secrets. To change the selection, use **Settings → Plugins to back up** and choose **Save** before enabling automatic backups.
+  A plugin you exclude later is removed from the latest backup by the next one. Earlier versions stay in **History**.
   Heroic matches and collections still require explicit opt-in and a fresh export from Heroic Integration.
 - By default, unchanged files cause no commit. **Last backup** shows the last upload and **Checked** shows the last check. A scheduled check advances the timer
   even if nothing changed. You can enable success notifications. Failure notifications are on by default.

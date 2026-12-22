@@ -2,6 +2,13 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## Unreleased
+
+- Keep the previous Undo when a later import fails and its changes are reversed. Undo now names an import only if it would restore that import's files, and is no longer offered after it has been used.
+- Compare settings with the folder an import would write to, including settings left behind by a plugin that is no longer installed. Review now says whether settings are replaced or merged, and how many local files are overwritten or removed.
+- Save the plugin selection without uploading. Manual backups with no plugins selected are refused, and automatic backups follow the saved selection instead of reporting newly excluded plugins as missing.
+- Show running and failed imports in Quick Access and on every tab, so leaving the wizard no longer hides the result. Failures say what happened to local files, and recovery instructions stay until dismissed.
+
 ## v1.7.1
 
 - Warn that settings can contain secrets and are uploaded unencrypted. The warning appears when choosing plugins and before the first backup to a device folder.

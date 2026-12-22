@@ -274,6 +274,11 @@ class DeckyPaths:
         return self.runtime_dir / "last_pull_receipt.json"
 
     @property
+    def recovery_path(self) -> Path:
+        """Says where recovery files are, until the user dismisses it."""
+        return self.runtime_dir / "recovery_needed.json"
+
+    @property
     def config_path(self) -> Path:
         return self.settings_dir / "decky-sync-config.json"
 
@@ -554,6 +559,28 @@ class ConfigStore:
             "automatic": {**self.load_config()["automatic"], "enabled": False},
         })
 
+    def _undo_info(self, operation: dict[str, str] | None) -> dict[str, Any] | None:
+        """Describe the archive Undo would restore. Name an import only if it made that archive."""
+        try:
+            if not self.paths.rollback_available():
+                return None
+            saved = self.paths.rollback_archive_path.stat().st_mtime
+        except OSError:
+            return None
+        info: dict[str, Any] = {
+            "saved_at": datetime.fromtimestamp(saved, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "import": None,
+        }
+        try:
+            # Receipts drop the fraction of a second. Each one is written after its own archive.
+            finished = datetime.fromisoformat((operation or {}).get("completed_at", "")).timestamp() + 1
+        except (ValueError, OverflowError):
+            return info
+        if operation and finished > saved:
+            if operation.get("action") == "rollback":
+                return None  # Already used.
+            info["import"] = operation
+        return info
+
     def get_public_status(self) -> dict[str, Any]:
         cfg = self.load_config()
         auth = self.load_auth()
@@ -566,6 +593,7 @@ class ConfigStore:
             last_operation = {key: receipt[key] for key in (
                 "action", "completed_at", "source_display_name", "source_device_id", "source_revision",
             ) if isinstance(receipt.get(key), str)}
+        undo = self._undo_info(last_operation)
         downloads = self.paths.user_home / "Downloads"
         repo_configured = bool(cfg["repo_owner"] and cfg["repo_name"] and cfg["repo_private_verified"])
         return {
@@ -599,6 +627,7 @@ class ConfigStore:
             "oauth_client_id": cfg["oauth_client_id"],
             "has_default_client_id": bool(DEFAULT_GITHUB_CLIENT_ID),
             "downloads_dir": str(downloads if downloads.is_dir() else self.paths.user_home),
-            "rollback_available": self.paths.rollback_available(),
+            "rollback_available": undo is not None,
+            "undo": undo,
             "pending_receipt": pending_receipt,
         }

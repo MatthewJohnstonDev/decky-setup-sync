@@ -2,7 +2,7 @@ import React from "react";
 import { addEventListener, definePlugin, removeEventListener, routerHook, toaster } from "@decky/api";
 import { getGamepadNavigationTrees, SideMenu, staticClasses } from "@decky/ui";
 import { FaSyncAlt } from "react-icons/fa";
-import { acknowledgePullReceipt, getStatus, DASHBOARD_ROUTE, PULL_WIZARD_ROUTE, quickAccessClosed, submitAutomaticHeroic } from "./api";
+import { acknowledgePullReceipt, getStatus, DASHBOARD_ROUTE, PULL_WIZARD_ROUTE, pullWizardState, quickAccessClosed, submitAutomaticHeroic } from "./api";
 import { PullWizardPage } from "./components/PullWizardPage";
 import { Dashboard } from "./components/Dashboard";
 import { createSyncSession } from "./components/useSync";
@@ -50,6 +50,12 @@ export default definePlugin(() => {
   const notice = addEventListener<[string]>("automatic_notice", (body) => {
     toaster.toast({ title: "Decky Sync", body, duration: 6000 });
   });
+  const failed = addEventListener<[string]>("import_failed", (operation) => {
+    void session.refresh();
+    if (pullWizardState.applying) return;
+    const name = operation === "restore" ? "Restore" : "Import";
+    toaster.toast({ title: `Decky Sync ${name} Failed`, body: "Open Decky Sync for details.", duration: 6000 });
+  });
 
   getStatus()
     .then((status) => {
@@ -91,6 +97,7 @@ export default definePlugin(() => {
       stopWatching?.();
       removeEventListener("automatic_heroic", heroic);
       removeEventListener("automatic_notice", notice);
+      removeEventListener("import_failed", failed);
       routerHook.removeRoute(DASHBOARD_ROUTE);
       routerHook.removeRoute(PULL_WIZARD_ROUTE);
     },
