@@ -185,7 +185,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const res = await openFilePicker(
         0 as FileSelectionType,
-        "/home/deck/Downloads",
+        initialStatus.downloads_dir,
         true,
         false
       );

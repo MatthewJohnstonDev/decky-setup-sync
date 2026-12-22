@@ -2,6 +2,14 @@
 
 All notable changes to Decky Sync are documented in this file.
 
+## v1.7.1
+
+- Warn that settings can contain secrets and are uploaded unencrypted. The warning appears when choosing plugins and before the first backup to a device folder.
+- Keep a copy of a damaged Decky Sync settings file and explain the reset, instead of silently starting over. Automatic backups pause until a manual backup finishes, so plugins that were excluded are not uploaded by mistake.
+- Stop saving settings when the existing file cannot be read or preserved, and show the error during vault setup.
+- Keep messages about backups that need review visible while on battery power.
+- Open the token file picker in the current user’s Downloads folder instead of `/home/deck/Downloads`.
+
 ## v1.7.0
 
 - Add a full-screen Decky Sync interface with **Home**, **History** and **Settings** tabs (switch tabs with L1/R1). **Home** shows backup health, missing-plugin review prompts and other devices in the vault; **History** lists earlier backups alongside offline Undo; **Settings** groups plugin selection, automatic backups, GitHub vault setup and device identity.

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ DEFAULT_REPO_NAME = "decky-sync-vault"
 DEFAULT_REPO_BRANCH = "main"
 # Set this to your GitHub OAuth App Client ID (with Device Flow enabled) to pre-configure QR sign-in.
 DEFAULT_GITHUB_CLIENT_ID = ""
+USER_AGENT = "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-setup-sync)"
 MAX_BLOB_BYTES = 45 * 1024 * 1024  # Safe margin below GitHub's 50 MB blob limit
 
 # Decky recursively gives the host user ownership of data/ at startup.
@@ -325,7 +327,7 @@ def read_json_file(path: Path, default: Any) -> Any:
     try:
         if path.is_file():
             return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # Includes invalid JSON and invalid UTF-8.
         pass
     return default
 
@@ -366,17 +368,55 @@ class ConfigStore:
             "include_heroic": False,
             "automatic": schedule.DEFAULTS.copy(),
             "backup_state": {},
+            "config_reset": False,
         }
+
+    @staticmethod
+    def _damaged(stored: Any) -> bool:
+        # A malformed exclusion list must not turn into "back up everything".
+        excluded = stored.get("excluded_plugins", []) if isinstance(stored, dict) else None
+        return not isinstance(excluded, list) or not all(isinstance(name, str) for name in excluded)
+
+    def _replace_damaged_config(self, *, saving: bool) -> dict[str, Any]:
+        """Start over after a damaged config.json, keeping the old file beside it."""
+        path = self.paths.config_path
+        # The flag stays until a backup succeeds, because the plugin exclusions are gone too.
+        fresh = {"device_id": self._initial_device_id, "config_reset": True}
+        saved = path.with_name(f"{path.stem}.damaged-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}.json")
+        try:
+            # Link instead of renaming, so an interruption never leaves config.json missing.
+            os.link(path, saved)
+            try:
+                atomic_write_json(path, fresh, mode=0o600)
+            except OSError:
+                saved.unlink()
+                raise
+        except OSError:
+            # Status must still work, but a save would overwrite the only copy.
+            if saving:
+                raise
+        return fresh
 
     def load_config(self) -> dict[str, Any]:
         with self._config_lock:
             return self._load_config()
 
-    def _load_config(self) -> dict[str, Any]:
+    def _load_config(self, *, saving: bool = False) -> dict[str, Any]:
         cfg = self._default_config()
-        stored = read_json_file(self.paths.config_path, None)
-        if stored is None and not self.paths.config_path.exists():
-            stored = {}
+        stored: Any = None
+        try:
+            stored = json.loads(self.paths.config_path.read_text(encoding="utf-8"))
+            damaged = self._damaged(stored)
+        except FileNotFoundError:
+            stored, damaged = {}, False
+        except OSError:
+            if saving:
+                raise
+            damaged = False  # Unreadable is not proof of damage. Leave the file alone.
+        except ValueError:
+            damaged = True
+        if damaged:
+            stored = self._replace_damaged_config(saving=saving)
         if isinstance(stored, dict):
             for key in cfg:
                 if key in stored and stored[key] is not None:
@@ -390,8 +430,6 @@ class ConfigStore:
                 except OSError:
                     pass
         cfg["device_id"] = slugify_device_id(str(cfg["device_id"]))
-        if not isinstance(cfg["excluded_plugins"], list):
-            cfg["excluded_plugins"] = []
         cfg["automatic"] = schedule.preferences(cfg["automatic"])
         state = cfg["backup_state"]
         if not isinstance(state, dict) or any(type(state.get(k, 0)) is not int or state.get(k, 0) < 0
@@ -434,7 +472,7 @@ class ConfigStore:
                 self._save_config(updates)
 
     def _save_config(self, updates: dict[str, Any]) -> dict[str, Any]:
-        cfg = self._load_config()
+        cfg = self._load_config(saving=True)
         destination = ("repo_owner", "repo_name", "repo_branch", "device_id")
         previous = tuple(cfg[k] for k in destination)
         for key in (
@@ -452,6 +490,7 @@ class ConfigStore:
             "excluded_plugins",
             "include_heroic",
             "backup_state",
+            "config_reset",
         ):
             if key in updates and updates[key] is not None:
                 cfg[key] = updates[key]
@@ -527,6 +566,7 @@ class ConfigStore:
             last_operation = {key: receipt[key] for key in (
                 "action", "completed_at", "source_display_name", "source_device_id", "source_revision",
             ) if isinstance(receipt.get(key), str)}
+        downloads = self.paths.user_home / "Downloads"
         repo_configured = bool(cfg["repo_owner"] and cfg["repo_name"] and cfg["repo_private_verified"])
         return {
             "device_id": cfg["device_id"],
@@ -539,6 +579,7 @@ class ConfigStore:
             "include_heroic": cfg["include_heroic"] is True,
             "automatic": cfg["automatic"],
             "next_check": schedule.next_check(cfg),
+            "config_reset": cfg["config_reset"] is True,
             "backup_message": state.get("message", ""),
             "backup_failed": bool(state.get("failures")),
             "backup_review": bool(state.get("review")),
@@ -557,6 +598,7 @@ class ConfigStore:
             "repo_configured": repo_configured,
             "oauth_client_id": cfg["oauth_client_id"],
             "has_default_client_id": bool(DEFAULT_GITHUB_CLIENT_ID),
+            "downloads_dir": str(downloads if downloads.is_dir() else self.paths.user_home),
             "rollback_available": self.paths.rollback_available(),
             "pending_receipt": pending_receipt,
         }

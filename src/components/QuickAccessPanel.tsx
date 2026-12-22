@@ -35,6 +35,7 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
             <div style={line}><FiRepeat /><span>Automatic backups · {backupFrequency(status)}</span></div>
           </> : <div>Save plugins and settings in a private GitHub vault.</div>}
           {health.warning && <div style={{ color: "#ffcf7c" }}>{health.warning}</div>}
+          {health.reset && <div style={{ color: "#ffcf7c" }}>{health.reset}</div>}
           {notice && <div>{notice}</div>}
           {warning && <div style={{ color: "#ffcf7c" }}>{warning}</div>}
           {error && <div style={{ color: "#ffadad" }}>{error}</div>}

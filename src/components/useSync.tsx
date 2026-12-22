@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ConfirmModal, showModal } from "@decky/ui";
 import { getStatus, pushSnapshot, undoLastPull } from "../api";
 import type { PluginStatus } from "../types";
-import { undoLabel, undoSource } from "../utils/syncHelpers";
+import { backupPrompt, undoLabel, undoSource } from "../utils/syncHelpers";
 
 // Quick Access and the full-screen route may both be mounted, even in different Steam windows.
 export function createSyncSession(onStatus: (status: PluginStatus) => void) {
@@ -64,11 +64,10 @@ export function createSyncSession(onStatus: (status: PluginStatus) => void) {
       update({ status: result.plugin_status ?? status, notice: `Backed up ${result.included_count} plugins.`,
         warning: warnings || "", error: "" });
     });
-    if (!status.backup_review) return perform();
-    showModal(<ConfirmModal strTitle="Review before backing up"
-      strDescription={[status.backup_message, status.missing_plugins.length > 0 && `Missing: ${status.missing_plugins.join(", ")}.`,
-        "This replaces the latest backup in this device’s vault folder. You can still restore earlier versions from History."].filter(Boolean).join(" ")}
-      strOKButtonText="Back Up Anyway" strCancelButtonText="Cancel" onOK={perform} />);
+    const prompt = backupPrompt(status, excluded !== undefined);
+    if (!prompt) return perform();
+    showModal(<ConfirmModal strTitle={prompt.title} strDescription={prompt.description}
+      strOKButtonText={prompt.confirm} strCancelButtonText="Cancel" onOK={perform} />);
   }
   function undo() {
     const status = state.status;

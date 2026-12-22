@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from . import portable
 from .schedule import BackupDeferred
-from .config import VAULT_SCHEMA_VERSION, build_ssl_context
+from .config import USER_AGENT, VAULT_SCHEMA_VERSION, build_ssl_context
 
 
 class GitHubError(Exception):
@@ -93,7 +93,7 @@ class GitHubClient:
     ) -> tuple[int, Any]:
         headers: dict[str, str] = {
             "Accept": "application/json",
-            "User-Agent": "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-sync)",
+            "User-Agent": USER_AGENT,
         }
         if url.startswith(self.API_BASE):
             headers["Accept"] = "application/vnd.github+json"

@@ -25,6 +25,7 @@ from .config import (
     IMPORT_STATE_DIR,
     ROLLBACK_ARCHIVE,
     SELF_PLUGIN_NAMES,
+    USER_AGENT,
     DeckyPaths,
     atomic_write_json,
     build_ssl_context,
@@ -60,7 +61,7 @@ def _default_download(url: str, timeout: float = 30.0) -> bytes:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-sync)",
+            "User-Agent": USER_AGENT,
         },
         method="GET",
     )

@@ -33,6 +33,8 @@ export interface AutomaticBackupSettings {
 export interface PluginStatus {
   automatic: AutomaticBackupSettings;
   next_check: number | null;
+  /** Saved settings were damaged and replaced. Stays true until the next successful backup. */
+  config_reset: boolean;
   backup_message: string;
   backup_failed: boolean;
   backup_review: boolean;
@@ -59,6 +61,7 @@ export interface PluginStatus {
   repo_configured: boolean;
   oauth_client_id: string;
   has_default_client_id: boolean;
+  downloads_dir: string;
   rollback_available: boolean;
   pending_receipt: PullReceipt | null;
 }

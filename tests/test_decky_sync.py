@@ -1090,6 +1090,88 @@ class DeckySyncTestSuite(unittest.TestCase):
         self.assertTrue(priv_res["ok"])
         self.assertTrue(priv_res["repo"]["private"])
 
+    def test_damaged_config_is_kept_and_reported_until_a_reviewed_backup(self) -> None:
+        for number, damage in enumerate((b"", b'{"device_id": "de', b"\xff\xfe", b"[]", b"null",
+                                         b'{"excluded_plugins": "PowerTools"}', b'{"excluded_plugins": [1]}')):
+            with self.subTest(damage=damage):
+                service = self._new_service(f"damaged-{number}", "Galileo")
+                populate_mock_deck_a(service.paths)
+                self.assertTrue(service.quick_connect_pat("ghp_mock_secret")["ok"])
+                self.assertFalse(service.get_status()["config_reset"])
+                path = service.paths.config_path
+                path.write_bytes(damage)
+
+                status = service.get_status()
+                self.assertTrue(status["config_reset"])
+                self.assertFalse(status["repo_configured"])
+                copies = list(path.parent.glob("decky-sync-config.damaged-*.json"))
+                self.assertEqual([copy.read_bytes() for copy in copies], [damage])
+                # The new ID and the notice survive a restart without another copy.
+                restarted = DeckySyncService(paths=service.paths, github_client=self.gh_server.client(),
+                                             store_opener=self.store_opener, hardware_product="Galileo")
+                again = restarted.get_status()
+                self.assertEqual((again["device_id"], again["config_reset"]), (status["device_id"], True))
+                self.assertEqual(list(path.parent.glob("*.damaged-*")), copies)
+
+                # Reconnecting is not enough to upload plugins that used to be excluded.
+                self.assertTrue(restarted.quick_connect_pat("ghp_mock_secret")["ok"])
+                restarted.update_device_config(automatic={"enabled": True, "power_only": False})
+                commits = len(self.gh_server.commits)
+                self.assertIn("were reset", restarted.run_due_backup(self.fail))
+                self.assertEqual(len(self.gh_server.commits), commits)
+                self.assertTrue(restarted.get_status()["backup_review"])
+                restarted.update_device_config(automatic={"enabled": True, "power_only": True})
+                retry = restarted.get_status()["next_check"]
+                with patch("main.time.time", return_value=retry + 1), \
+                        patch("main.schedule.external_power", return_value=False):
+                    self.assertIn("were reset", restarted.get_status()["backup_message"])
+                self.assertTrue(restarted.push_snapshot(["PowerTools"])["ok"])
+                self.assertFalse(restarted.get_status()["config_reset"])
+
+    def test_malformed_exclusions_never_reach_an_automatic_backup(self) -> None:
+        service = self._new_service("deck-a", "Galileo")
+        populate_mock_deck_a(service.paths)
+        self.assertTrue(service.quick_connect_pat("ghp_mock_secret")["ok"])
+        self.assertTrue(service.push_snapshot(["PowerTools"])["ok"])
+        status = service.update_device_config(automatic={"enabled": True, "power_only": False})
+        saved = json.loads(service.paths.config_path.read_text())
+        service.paths.config_path.write_text(json.dumps({**saved, "excluded_plugins": "PowerTools"}))
+        commits = len(self.gh_server.commits)
+        with patch("main.time.time", return_value=status["next_check"] + 1):
+            service.run_due_backup(self.fail)
+        self.assertEqual(len(self.gh_server.commits), commits)
+        self.assertTrue(service.get_status()["config_reset"])
+
+    def test_config_that_cannot_be_read_or_replaced_is_left_alone(self) -> None:
+        service = self._new_service("deck-a", "Galileo")
+        path = service.paths.config_path
+        original = path.read_bytes()
+        with patch.object(Path, "read_text", side_effect=PermissionError("unreadable")):
+            self.assertFalse(service.config.load_config()["config_reset"])
+            with self.assertRaises(PermissionError):
+                service.update_device_config(display_name="Renamed")
+            self.assertIn("unreadable", service.quick_connect_pat("ghp_mock_secret")["error"])
+        self.assertEqual(path.read_bytes(), original)
+
+        path.write_bytes(b"{")
+        with patch("py_modules.config.atomic_write_json", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertTrue(service.get_status()["config_reset"])
+        # A save must not overwrite the only copy, even if just the recovery write failed.
+        with patch("py_modules.config.atomic_write_json",
+                   side_effect=[OSError(errno.ENOSPC, "full"), None]) as writes:
+            with self.assertRaises(OSError):
+                service.update_device_config(display_name="Renamed")
+            self.assertEqual(writes.call_count, 1)
+        self.assertEqual(path.read_bytes(), b"{")
+        self.assertEqual(list(path.parent.glob("*.damaged-*")), [])
+
+    def test_token_picker_starts_in_an_existing_folder(self) -> None:
+        service = self._new_service("deck-a", "Galileo")
+        home = service.paths.user_home
+        self.assertEqual(service.get_status()["downloads_dir"], str(home))
+        (home / "Downloads").mkdir()
+        self.assertEqual(service.get_status()["downloads_dir"], str(home / "Downloads"))
+
     def test_legacy_testing_catalog_setting_is_ignored_and_removed_on_save(self) -> None:
         service = self._new_service("deck-a", "Galileo")
         populate_mock_deck_a(service.paths)

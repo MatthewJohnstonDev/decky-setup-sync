@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from .config import (
     SELF_PLUGIN_NAMES,
+    USER_AGENT,
     DeckyPaths,
     build_ssl_context,
     hardware_sensitive,
@@ -32,7 +33,7 @@ def fetch_store_catalog(
         STORE_ENDPOINT,
         headers={
             "Accept": "application/json",
-            "User-Agent": "DeckySync/1.0 (+https://github.com/MatthewJohnstonDev/decky-sync)",
+            "User-Agent": USER_AGENT,
         },
         method="GET",
     )

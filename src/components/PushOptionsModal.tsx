@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { DialogButton, DialogCheckbox, Focusable, ModalRoot } from "@decky/ui";
 import { canExportHeroic } from "../api";
 import type { ScannedPlugin } from "../types";
+import { SECRETS_WARNING } from "../utils/syncHelpers";
 
 interface PushOptionsModalProps {
   closeModal?: () => void;
@@ -42,7 +43,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
           Choose Plugins to Include in Backup
         </div>
         <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "12px" }}>
-          Unchecked plugins are excluded from this device&apos;s backup folder in GitHub.
+          Unchecked plugins are excluded from this device&apos;s backup folder in GitHub. {SECRETS_WARNING}
         </div>
 
         <div

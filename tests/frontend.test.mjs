@@ -7,6 +7,7 @@ import {
   backupDateLabel,
   backupFrequency,
   backupHealth,
+  backupPrompt,
   backupVersionLabel,
   buildDefaultSelections,
   describeDiffItem,
@@ -314,6 +315,34 @@ test("an import marks local files as changed until the next check", () => {
   const imported = (completed_at) => backupHealth(syncStatus({ last_operation: { action: "pull", completed_at } }), NOW);
   assert.equal(imported("2026-12-21T17:00:00Z").title, "Local files changed");
   assert.equal(imported("2026-12-21T15:00:00Z").title, "Up to date");
+});
+
+test("a first or reviewed backup asks before uploading", () => {
+  const prompt = (change, chosen = false) =>
+    backupPrompt(syncStatus({ missing_plugins: [], config_reset: false, ...change }), chosen);
+  assert.equal(prompt(), null);
+  const first = prompt({ last_pushed_at: "" });
+  assert.match(first.description, /API keys.*unencrypted.*Plugins to back up/);
+  assert.doesNotMatch(first.description, /No changes found|exclusions were reset|replaces/);
+  // The plugin list shows the same warning, so choosing there does not ask twice.
+  assert.equal(prompt({ last_pushed_at: "" }, true), null);
+  assert.match(prompt({ last_pushed_at: "", config_reset: true }).description, /exclusions were reset/);
+  // An automatic check that paused after a reset must not add a second prompt or claim to replace a backup.
+  const paused = { last_pushed_at: "", config_reset: true, backup_review: true, backup_message: "Saved settings were reset." };
+  assert.equal(prompt(paused, true), null);
+  assert.deepEqual(prompt(paused), prompt({ last_pushed_at: "", config_reset: true }));
+  const review = prompt({ backup_review: true, backup_message: "A plugin is missing.", missing_plugins: ["TabMaster"] }, true);
+  assert.equal(review.confirm, "Back Up Anyway");
+  assert.match(review.description, /^A plugin is missing\. Missing: TabMaster\. This replaces/);
+  assert.doesNotMatch(review.description, /API keys/);
+});
+
+test("damaged settings are explained with and without a vault", () => {
+  const reset = (change) => backupHealth(syncStatus({ config_reset: true, ...change }), NOW).reset;
+  assert.match(reset(), /kept the old file\. Before backing up, check Plugins/);
+  assert.match(reset({ repo_configured: false }), /Choose your vault again/);
+  assert.equal(reset({ backup_review: true }), "");
+  assert.equal(reset({ config_reset: false }), "");
 });
 
 test("undo names what it reverses", () => {

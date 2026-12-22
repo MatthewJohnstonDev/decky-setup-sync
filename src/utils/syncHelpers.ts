@@ -10,6 +10,9 @@ export const HEROIC_LABELS: Record<HeroicChoice, string> = {
   hidden: "Hidden games",
 };
 
+export const SECRETS_WARNING =
+  "Settings can contain secrets, such as API keys. They are uploaded unencrypted and stay in the vault’s history.";
+
 export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "missing_locally",
   "version_mismatch",
@@ -297,8 +300,34 @@ export function backupHealth(status: PluginStatus, now = Date.now()) {
     ? "Checked " + formatRelativeTime(new Date(checked).toISOString(), now) : lastBackup;
   const warning = status.backup_failed ? message :
     status.last_backup_warnings ? "The last backup skipped some files. Review your selections." : "";
-  return { title, detail, lastBackup, linked, attention, warning, running, review: status.backup_review,
+  // A paused automatic backup already explains the reset in its own warning.
+  const reset = !status.config_reset || status.backup_review ? ""
+    : "Saved settings were damaged, so Decky Sync started over and kept the old file. "
+      + (linked ? "Before backing up, check" : "Choose your vault again, then check")
+      + " Plugins to back up and Device name and folder in Settings.";
+  return { title, detail, lastBackup, linked, attention, warning, reset, running, review: status.backup_review,
     healthy: linked && !!last && !attention && !running && !waiting && !changed };
+}
+
+/** What to confirm before a manual backup, or null to start at once. */
+export function backupPrompt(status: PluginStatus, pluginsChosen: boolean) {
+  // After a reset, only the lost exclusions need review. The first-backup prompt or the plugin list covers them.
+  const review = status.backup_review && !status.config_reset;
+  // Nothing uploaded to this folder yet, and the plugin list with its warning was skipped.
+  const first = !status.last_pushed_at && !pluginsChosen;
+  if (!review && !first) return null;
+  return {
+    title: review ? "Review before backing up" : "Back up plugins and settings?",
+    confirm: review ? "Back Up Anyway" : "Back Up",
+    description: [
+      review && status.backup_message,
+      review && status.missing_plugins.length > 0 && `Missing: ${status.missing_plugins.join(", ")}.`,
+      first && status.config_reset && "Your plugin exclusions were reset, so every plugin is included.",
+      first && SECRETS_WARNING,
+      first && "To leave plugins out, use Settings → Plugins to back up.",
+      review && "This replaces the latest backup in this device’s vault folder. You can still restore earlier versions from History.",
+    ].filter(Boolean).join(" "),
+  };
 }
 
 export function undoLabel(status: PluginStatus) {

@@ -90,6 +90,10 @@ export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devic
       )}
     </div>
 
+    {health.reset && <div className="dks-notice" style={{ marginTop: "16px" }}>
+      <FiAlertTriangle size={22} /><span>{health.reset}</span>
+    </div>}
+
     {!health.linked ? <>
       <div className="dks-heading">
         <h2>Start with GitHub</h2>

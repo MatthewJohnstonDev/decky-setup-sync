@@ -98,7 +98,7 @@ class DeckySyncService:
         status = self.config.get_public_status()
         if self._automatic_running:
             status["backup_message"] = "Automatic backup in progress…"
-        elif (status["automatic"]["enabled"] and status["next_check"] is not None
+        elif (status["automatic"]["enabled"] and not status["backup_review"] and status["next_check"] is not None
               and status["next_check"] <= time.time()
               and status["automatic"]["power_only"] and not schedule.external_power()):
             status["backup_message"] = "Waiting for external power."
@@ -223,7 +223,7 @@ class DeckySyncService:
                 }
             )
             return {"ok": True, "repo": result, "plugin_status": self.get_status()}
-        except (PrivateRepoRequiredError, GitHubError) as exc:
+        except (PrivateRepoRequiredError, GitHubError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def scan_local_plugins(self, *, strict: bool = False) -> dict[str, Any]:
@@ -277,6 +277,11 @@ class DeckySyncService:
             review = False
             missing: list[str] = []
             try:
+                if cfg["config_reset"]:
+                    # The exclusions were lost, so an upload could include plugins left out on purpose.
+                    raise schedule.BackupDeferred(
+                        "Saved settings were reset. Check Plugins to back up and Device name and folder in Settings, "
+                        "then back up manually.", review=True)
                 heroic = export_heroic() if cfg["include_heroic"] else None
                 if cfg["include_heroic"] and not heroic:
                     raise schedule.BackupDeferred("Heroic export unavailable. Check Heroic Integration.")
@@ -395,6 +400,7 @@ class DeckySyncService:
                 "excluded_plugins": effective_excluded,
                 "include_heroic": heroic is not None,
                 "repo_private_verified": True,
+                "config_reset": False,
             }
         )
         return {
@@ -645,7 +651,7 @@ class DeckySyncService:
                 "repo": repo_res,
                 "plugin_status": self.get_status(),
             }
-        except (PrivateRepoRequiredError, GitHubError) as exc:
+        except (PrivateRepoRequiredError, GitHubError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def import_token_from_file(

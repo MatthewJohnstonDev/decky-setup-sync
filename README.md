@@ -52,6 +52,15 @@ Decky Sync is a per-device **backup and import/export tool** backed by a private
 - Open **History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the Device Folder ID changes which history you see.
 - **Import from another device**: Pick any other device on **Home** and use the import wizard to selectively install plugins and/or import settings.
 
+Settings can contain secrets such as API keys. Backups are not encrypted, and earlier versions stay in the
+vault's Git history. Decky Sync says so before the first backup to a device folder. To leave plugins out, use
+**Settings → Plugins to back up**.
+
+If Decky Sync's own settings file is damaged, it starts over and keeps the old file as
+`decky-sync-config.damaged-<time>.json` in `~/homebrew/settings/decky-sync/`. Choose your vault again, then check
+your plugin selection and Device Folder ID. Automatic backups wait until you finish a manual backup, because the
+plugin exclusions were lost.
+
 If another device finishes a backup while yours is uploading, Decky Sync retries up to twice
 using the latest vault revision. If a different backup changed the same device folder, Decky Sync
 keeps that backup and stops. Check **Settings → Device name and folder** on both devices
