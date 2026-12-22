@@ -1,7 +1,9 @@
 import React, { useState } from "react";
-import { DialogButton, Focusable, ModalRoot, TextField } from "@decky/ui";
+import { DialogButton, Focusable, TextField } from "@decky/ui";
 import { updateDeviceConfig } from "../api";
 import type { PluginStatus } from "../types";
+import { backupFolder, errorText } from "../utils/syncHelpers";
+import { Modal } from "./Modal";
 
 interface RenameDeviceModalProps {
   closeModal?: () => void;
@@ -18,58 +20,47 @@ export const RenameDeviceModal: React.FC<RenameDeviceModalProps> = ({
 }) => {
   const [displayName, setDisplayName] = useState(initialDisplayName);
   const [deviceId, setDeviceId] = useState(initialDeviceId);
+  const [editFolder, setEditFolder] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const folder = backupFolder(deviceId);
+  const moved = folder !== initialDeviceId;
 
-  const handleSave = async () => {
+  const save = async () => {
     setSaving(true);
     setError("");
     try {
-      const next = await updateDeviceConfig({
-        display_name: displayName,
-        device_id: deviceId,
-      });
-      onSaved(next);
+      onSaved(await updateDeviceConfig({ display_name: displayName, ...(moved && { device_id: folder }) }));
       closeModal?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save device identity.");
-    } finally {
+      setError(errorText(err, "Could not save the device name."));
       setSaving(false);
     }
   };
 
   return (
-    <ModalRoot onCancel={closeModal} closeModal={closeModal}>
-      <div style={{ padding: "8px 4px", minWidth: "400px" }}>
-        <div style={{ fontSize: "18px", fontWeight: 700, marginBottom: "12px" }}>
-          Edit Device Identity
-        </div>
-        <TextField
-          label="Display Name"
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-        />
-        <div style={{ marginTop: "10px", marginBottom: "14px" }}>
-          <TextField
-            label="Device Folder ID (devices/<id>/)"
-            value={deviceId}
-            onChange={(e) => setDeviceId(e.target.value)}
-          />
-        </div>
-        {error && (
-          <div style={{ color: "#fca5a5", fontSize: "13px", marginBottom: "10px" }}>
-            {error}
-          </div>
-        )}
-        <Focusable flow-children="row" style={{ display: "flex", gap: "8px" }}>
-          <DialogButton onClick={handleSave} disabled={saving} style={{ flex: 1 }}>
-            {saving ? "Saving..." : "Save"}
-          </DialogButton>
-          <DialogButton onClick={closeModal} style={{ flex: 1 }}>
-            Cancel
-          </DialogButton>
-        </Focusable>
+    <Modal title="Device name and folder" closeModal={closeModal}
+      help="Other devices show this name when you import from this one.">
+      <div className="dks-field">
+        <TextField label="Device name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
       </div>
-    </ModalRoot>
+      {editFolder ? <>
+        <div className="dks-field">
+          <TextField label="Backup folder" value={deviceId} onChange={(e) => setDeviceId(e.target.value)} />
+        </div>
+        <p className={moved ? "is-warn" : ""} role="status">
+          {moved
+            ? `Future backups go to devices/${folder}. Backups in devices/${initialDeviceId} stay in the vault and are listed as another device. Automatic backups turn off until you enable them again.`
+            : `Backups go to devices/${folder}. Change it only if two devices share this folder.`}
+        </p>
+      </> : <DialogButton onClick={() => setEditFolder(true)}>Change Backup Folder…</DialogButton>}
+      {error && <p className="is-error" role="alert">{error}</p>}
+      <Focusable flow-children="row" className="dks-actions">
+        <DialogButton className="is-primary" onClick={save} disabled={saving || !displayName.trim()}>
+          {saving ? "Saving…" : moved ? "Save & Change Folder" : "Save"}
+        </DialogButton>
+        <DialogButton onClick={closeModal}>Cancel</DialogButton>
+      </Focusable>
+    </Modal>
   );
 };

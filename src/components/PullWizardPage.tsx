@@ -21,10 +21,19 @@ import {
   formatSettingsDiffDetails,
   groupDiffItems,
   installAction,
+  plural,
   summarizePullPlan,
 } from "../utils/syncHelpers";
+import type { ListFocus } from "../utils/listFocus";
 import { InlineSpinner } from "./InlineSpinner";
 import { Styles } from "./styles";
+import { useListFocus } from "./useListFocus";
+
+/** The step's list. Going back to it returns to the same control. */
+const PluginList: React.FC<{ focus: ListFocus; children: React.ReactNode }> = ({ focus, children }) => (
+  <Focusable className="dks-column dks-scroll" flow-children="column" {...useListFocus(focus)}
+    navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>{children}</Focusable>
+);
 
 type WizardStep = "select" | "review" | "apply";
 
@@ -43,6 +52,7 @@ export const PullWizardPage: React.FC = () => {
   const [progress, setProgress] = useState<PullProgress | null>(null);
   const [started, setStarted] = useState(false);
   const [lost, setLost] = useState(false);
+  const [focus] = useState<ListFocus>({ row: "", control: 0 });
 
   const loadDiff = useCallback(async () => {
     if (!remoteDeviceId) {
@@ -172,8 +182,8 @@ export const PullWizardPage: React.FC = () => {
     next();
   };
 
-  const toggle = (label: string, checked: boolean, onChange: (checked: boolean) => void) => (
-    <DialogButton className="dks-toggle" aria-pressed={checked} onClick={() => onChange(!checked)}
+  const toggle = (label: string, checked: boolean, onChange: (checked: boolean) => void, danger = false) => (
+    <DialogButton className={"dks-toggle" + (danger ? " is-danger" : "")} aria-pressed={checked} onClick={() => onChange(!checked)}
       onOKActionDescription={checked ? "Deselect" : "Select"}>
       {checked ? <FiCheckSquare size={18} /> : <FiSquare size={18} />} {label}
     </DialogButton>
@@ -192,7 +202,7 @@ export const PullWizardPage: React.FC = () => {
     const choices = (Object.keys(HEROIC_LABELS) as HeroicChoice[]).filter(key => item.portable_counts?.[key]);
 
     return (
-      <div key={item.folder_name} className="dks-plugin">
+      <div key={item.folder_name} className="dks-plugin" data-row={item.folder_name}>
         <Focusable flow-children="row" navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}
           className={"dks-row" + (local || item.heroic ? " is-single" : "")}>
           <div>
@@ -212,7 +222,7 @@ export const PullWizardPage: React.FC = () => {
             </small>}
           </div>
           {local
-            ? toggle("Remove", sel.uninstall_local, (uninstall_local) => update({ uninstall_local }))
+            ? toggle("Remove", sel.uninstall_local, (uninstall_local) => update({ uninstall_local }), true)
             : <>
               {item.can_install
                 ? toggle(installAction(item), sel.install_plugin, (install_plugin) => update({ install_plugin }))
@@ -288,8 +298,7 @@ export const PullWizardPage: React.FC = () => {
         )}
 
         {ready && step === "select" && <>
-          <Focusable className="dks-column dks-scroll" flow-children="column"
-            navEntryPreferPosition={NavEntryPositionPreferences.MAINTAIN_X}>
+          <PluginList focus={focus}>
             {diff.hardware_mismatch && <div className="dks-info is-warn">
               <FiAlertTriangle size={17} />
               Hardware differs ({diff.remote_device?.hardware_product} → {diff.local_device?.hardware_product}).
@@ -307,7 +316,7 @@ export const PullWizardPage: React.FC = () => {
               </DialogButton>
               {showIdentical && grouped.identical.map(renderPluginRow)}
             </>}
-          </Focusable>
+          </PluginList>
           <Focusable className="dks-column dks-plan" flow-children="row">
             <span>{planSummary.summaryText}</span>
             <DialogButton className="dks-button" onClick={planSummary.hasActions ? clearAllSelections : applyRecommendedAll}>
@@ -325,6 +334,10 @@ export const PullWizardPage: React.FC = () => {
               <FiAlertTriangle size={17} />
               Heroic Integration merges the selected choices after restart. Undo can cancel pending
               assignments but cannot reverse matches or Steam changes already applied.
+            </div>}
+            {planSummary.hardwareWarningSelectedCount > 0 && <div className="dks-info is-warn">
+              <FiAlertTriangle size={17} />
+              {plural(planSummary.hardwareWarningSelectedCount)} selected here may not suit this device’s hardware.
             </div>}
             <div className="dks-info">
               <FiShield size={18} color="#74ebbb" />

@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { watchQuickAccess } from "../src/utils/quickAccess.ts";
 
+import { findFocus, recordFocus } from "../src/utils/listFocus.ts";
 import {
   automaticBackupLabel,
+  backupFolder,
   backupDateLabel,
   backupFrequency,
   backupHealth,
@@ -12,6 +15,7 @@ import {
   buildDefaultSelections,
   describeDiffItem,
   describeFailure,
+  describeReceipt,
   describeSelection,
   describeSettingsImport,
   formatRelativeTime,
@@ -19,6 +23,7 @@ import {
   groupDiffItems,
   installAction,
   isHandheld,
+  plural,
   remoteDeviceName,
   summarizePullPlan,
   undoLabel,
@@ -413,4 +418,78 @@ test("backup frequency, dates and device types", () => {
   assert.equal(backupDateLabel("", now), "Unknown date");
   assert.equal(isHandheld("Galileo"), true);
   assert.equal(isHandheld("B650 AORUS ELITE"), false);
+});
+
+test("the review summary counts downgrades separately and starts with a capital", () => {
+  const older = { ...SAMPLE_ITEMS[0], folder_name: "Older", local_version: "3.0.0" };
+  const items = [...SAMPLE_ITEMS, older];
+  const selections = buildDefaultSelections(items);
+  selections.Older = { ...selections.Older, install_plugin: true, import_settings: false };
+  const summary = summarizePullPlan(items, selections);
+  assert.match(summary.summaryText, /^Install\/update 1 plugin, downgrade 1 plugin,/);
+  assert.equal(summary.installCount, 2);
+
+  selections["SDH-CssLoader"].install_plugin = false;
+  assert.match(summarizePullPlan(items, selections).summaryText, /^Downgrade 1 plugin,/);
+  const none = Object.fromEntries(Object.entries(selections).map(([key, sel]) => [key, {
+    ...sel, install_plugin: false, import_settings: false, uninstall_local: false, portable: [],
+  }]));
+  assert.equal(summarizePullPlan(items, none).summaryText, "No changes selected.");
+});
+
+test("completion messages list only what changed, with correct plurals", () => {
+  const receipt = { completed_at: "", action: "pull", source_device_id: "living-room", source_display_name: "Living Room PC",
+    acknowledged: false };
+  assert.equal(plural(1), "1 plugin");
+  assert.equal(plural(0), "0 plugins");
+  assert.deepEqual(describeReceipt({ ...receipt, installed_plugins: ["a"], imported_settings: [], uninstalled_plugins: ["b", "c"] }), {
+    title: "Decky Sync Import Complete", body: "Installed 1 plugin, removed 2 plugins from Living Room PC.",
+  });
+  assert.deepEqual(describeReceipt({ ...receipt, source_revision: "0123456789abcdef", imported_settings: ["a"] }), {
+    title: "Decky Sync Restore Complete", body: "Imported settings for 1 plugin from backup 01234567.",
+  });
+  assert.deepEqual(describeReceipt({ ...receipt, action: "rollback", restored_plugins: 1, restored_settings: 2 }), {
+    title: "Decky Sync Undo Complete", body: "Restored 1 plugin, restored settings for 2 plugins.",
+  });
+});
+
+// Keep these cases the same as test_device_folder_names in test_decky_sync.py.
+test("the backup folder preview matches the backend", () => {
+  for (const [name, folder] of [
+    ["  Living Room PC ", "living-room-pc"], ["Deck__#2", "deck-2"], ["--a---b--", "a-b"], ["../etc", "etc"],
+    ["Café", "caf"], ["日本", "steamos-device"], ["", "steamos-device"],
+  ]) assert.equal(backupFolder(name), folder);
+});
+
+test("returning to a list finds the same control, even when rows moved", () => {
+  const node = (row, children = []) => {
+    const self = { dataset: row === undefined ? {} : { row }, children };
+    self.querySelectorAll = selector => {
+      const all = children.flatMap(child => [child, ...child.querySelectorAll("*")]);
+      return selector === "*" ? all : all.filter(child => child.dataset.row !== undefined);
+    };
+    self.closest = () => row === undefined ? self.parent?.closest() ?? null : self;
+    children.forEach(child => { child.parent = self; });
+    return self;
+  };
+  const list = (...names) => node(undefined, names.map(name => node(name, [node(), node()])));
+  const focus = { row: "", control: 0 };
+  const before = list("one", "two");
+  recordFocus(focus, before.children[1].children[1]);
+  assert.deepEqual(focus, { row: "two", control: 1 });
+  recordFocus(focus, before);
+  assert.equal(focus.row, "two", "focus outside a row keeps the last row");
+
+  const after = list("two", "one");
+  assert.equal(findFocus(focus, after), after.children[0].children[1]);
+  assert.equal(findFocus(focus, list("one")), undefined);
+});
+
+// Steam resets box-sizing to content-box, so padding widens a full-width control until it covers its neighbour.
+test("full-width padded styles include their padding in the width", () => {
+  const css = readFileSync(new URL("../src/components/styles.tsx", import.meta.url), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, , body]) => /(^|[\s;])width: (100%|calc)/.test(body) && /(^|[\s;])padding/.test(body));
+  assert.ok(rules.length >= 3);
+  for (const [, selector, body] of rules) assert.match(body, /box-sizing: border-box/, selector.trim());
 });

@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { DialogButton, DialogCheckbox, Focusable, ModalRoot } from "@decky/ui";
+import { DialogButton, DialogCheckbox, Focusable } from "@decky/ui";
 import { canExportHeroic, updateDeviceConfig } from "../api";
 import type { PluginStatus, ScannedPlugin } from "../types";
-import { SECRETS_WARNING } from "../utils/syncHelpers";
+import { plural, SECRETS_WARNING } from "../utils/syncHelpers";
+import { Modal } from "./Modal";
 
 interface PushOptionsModalProps {
   closeModal?: () => void;
@@ -58,25 +59,9 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
   };
 
   return (
-    <ModalRoot onCancel={closeModal} closeModal={closeModal}>
-      <div style={{ padding: "8px 4px", minWidth: "460px", maxWidth: "600px" }}>
-        <div style={{ fontSize: "19px", fontWeight: 700, marginBottom: "6px" }}>
-          Plugins to Back Up
-        </div>
-        <div style={{ fontSize: "12px", color: "#b8c6d1", marginBottom: "12px" }}>
-          Unchecked plugins are left out of future backups from this device. {SECRETS_WARNING}
-        </div>
-
-        <div
-          style={{
-            maxHeight: "min(340px, 40vh)",
-            overflowY: "auto",
-            border: "1px solid rgba(255,255,255,0.1)",
-            borderRadius: "6px",
-            padding: "8px",
-            marginBottom: "14px",
-          }}
-        >
+    <Modal title="Plugins to back up" closeModal={closeModal}
+      help={"Unchecked plugins are left out of future backups from this device. " + SECRETS_WARNING}>
+        <div className="dks-picker">
           {plugins.map((plugin) => {
             const isIncluded = !excluded.has(plugin.folder_name);
             const tag =
@@ -91,14 +76,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
               .join(" · ");
 
             return (
-              <div
-                key={plugin.folder_name}
-                style={{
-                  borderBottom: "1px solid rgba(255,255,255,0.06)",
-                  paddingBottom: "4px",
-                  marginBottom: "4px",
-                }}
-              >
+              <div key={plugin.folder_name}>
                 <DialogCheckbox
                   controlled
                   checked={isIncluded}
@@ -106,7 +84,7 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
                   description={extra}
                   onChange={(checked) => togglePlugin(plugin.folder_name, checked)}
                 />
-                {plugin.heroic && isIncluded && (
+                {plugin.heroic && isIncluded && <div className="dks-nested">
                   <DialogCheckbox
                     controlled
                     checked={includeHeroic}
@@ -117,27 +95,26 @@ export const PushOptionsModal: React.FC<PushOptionsModalProps> = ({
                       : "Load an updated Heroic Integration to include library data."}
                     onChange={setIncludeHeroic}
                   />
-                )}
+                </div>}
               </div>
             );
           })}
         </div>
 
-        <div role="status" style={{ fontSize: "13px", marginBottom: "8px", color: error ? "#ffadad" : includedCount ? "#b8c6d1" : "#ffcf7c" }}>
-          {error || (includedCount ? `${includedCount} of ${plugins.length} plugins selected` : "Select at least one plugin.")}
-        </div>
-        <Focusable flow-children="row" style={{ display: "flex", gap: "10px" }}>
-          <DialogButton onClick={() => save(true)} disabled={saving || !includedCount} style={{ flex: 2 }}>
+        <p role="status" className={error ? "is-error" : includedCount ? "" : "is-warn"}>
+          {error || (includedCount ? `${includedCount} of ${plural(plugins.length)} selected` : "Select at least one plugin.")}
+        </p>
+        <Focusable flow-children="row" className="dks-actions">
+          <DialogButton className="is-primary is-wide" onClick={() => save(true)} disabled={saving || !includedCount}>
             Save &amp; Back Up
           </DialogButton>
-          <DialogButton onClick={() => save(false)} disabled={saving || !includedCount} style={{ flex: 1 }}>
+          <DialogButton onClick={() => save(false)} disabled={saving || !includedCount}>
             Save
           </DialogButton>
-          <DialogButton onClick={closeModal} style={{ flex: 1 }}>
+          <DialogButton onClick={closeModal}>
             Cancel
           </DialogButton>
         </Focusable>
-      </div>
-    </ModalRoot>
+    </Modal>
   );
 };

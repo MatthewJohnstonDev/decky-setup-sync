@@ -40,16 +40,17 @@ Many Decky plugins store API keys or tokens in plaintext inside `$DECKY_HOME/set
 ## Setup
 
 1. Open **Decky Sync** in Quick Access, select **Set Up Decky Sync**, then **Connect GitHub**.
-2. **OAuth App:** Enter the client ID of a GitHub OAuth App with Device Flow enabled, generate a device code, and scan the QR code to enter it on GitHub. After signing in, create or link your private vault.
-3. **Paste / File:** Paste a personal access token directly on the Deck, or import a token file such as `~/Downloads/decky-sync-token.txt`. Decky Sync creates or links your private vault.
+2. **Use a token:** On a phone or computer, open [github.com/settings/tokens](https://github.com/settings/tokens) and generate a classic token with the `repo` scope. Paste it on the Deck, or save it as `~/Downloads/decky-sync-token.txt` and choose **Find Token File**. Decky Sync creates your private vault, or uses the private repository that already has that name.
+3. **Use a device code:** This needs your own GitHub OAuth App with Device Flow enabled. Enter its client ID, choose **Get Code**, and scan the QR code to enter the code on GitHub. Then choose or create your private vault.
+4. The sign-in is finished when the screen says **Connected to** your vault.
 
 ## How It Works
 
 Decky Sync is a per-device **backup and import/export tool** backed by a private GitHub repository:
 
-- **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Settings → Device name and folder** to change the **Device Folder ID** on one before backing up again.
+- **Per-Device Folders (`devices/<device-id>/`)**: New installations save a random suffix with the device ID so two Decks with the same name can back up separately. Existing IDs stay unchanged. If two devices already share an ID, use **Settings → Device name and folder → Change Backup Folder** on one before backing up again.
 - Select **Back Up Now** in Quick Access, or press **X** in the full-screen interface, to upload your plugins and settings to `devices/<this-device>/` using your saved exclusions.
-- Open **History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the Device Folder ID changes which history you see.
+- Open **History** to browse versions of the current device folder, newest first. Each entry shows the local time and a short version ID. Changing the backup folder changes which history you see. Press **Y** to refresh.
 - **Import from another device**: Pick any other device on **Home** and use the import wizard to selectively install plugins and/or import settings.
 
 Settings can contain secrets such as API keys. Backups are not encrypted, and earlier versions stay in the
@@ -121,7 +122,7 @@ unchanged scheduled backups. Any successful upload restarts the schedule interva
   doubling the delay up to an hour. It alerts you once per failure streak. Open Quick Access for the latest reason.
   If a previously backed-up plugin or all its settings disappear, Decky Sync names it on **Home**. Choose **Review Backup**
   to confirm the removal. Check unexpected folder conflicts before backing up manually.
-- Signing out, changing vaults or changing the Device Folder ID turns scheduling off. Enable it again for the new destination.
+- Signing out, changing vaults or changing the backup folder turns scheduling off. Enable it again for the new destination.
 
 ## Heroic Integration
 

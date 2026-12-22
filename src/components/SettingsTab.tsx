@@ -10,9 +10,11 @@ import { AutomaticBackupModal } from "./AutomaticBackupModal";
 import { Entry } from "./Entry";
 import { PushOptionsModal } from "./PushOptionsModal";
 import { RenameDeviceModal } from "./RenameDeviceModal";
+import { TabHeading } from "./TabHeading";
 import type { SyncProps } from "./useSync";
 
-export const SettingsTab: React.FC<SyncProps & { status: PluginStatus; busy: boolean }> = ({ session, status, busy }) => {
+export const SettingsTab: React.FC<SyncProps & { status: PluginStatus; working: string }> = ({ session, status, working }) => {
+  const busy = !!working;
   const linked = status.authenticated && status.repo_configured;
   const excluded = status.excluded_plugins.length;
 
@@ -32,7 +34,7 @@ export const SettingsTab: React.FC<SyncProps & { status: PluginStatus; busy: boo
     })} />);
 
   return <>
-    <h2 style={{ marginBottom: "12px" }}>Settings</h2>
+    <TabHeading title="Settings" working={working} />
     <div className="dks-list">
       {linked && <>
         <Entry icon={<FiSliders size={20} />} title="Plugins to back up" disabled={busy}

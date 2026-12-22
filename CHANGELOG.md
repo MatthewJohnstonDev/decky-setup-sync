@@ -2,12 +2,19 @@
 
 All notable changes to Decky Sync are documented in this file.
 
-## Unreleased
+## v1.8.0
 
 - Keep the previous Undo when a later import fails and its changes are reversed. Undo now names an import only if it would restore that import's files, and is no longer offered after it has been used.
 - Compare settings with the folder an import would write to, including settings left behind by a plugin that is no longer installed. Review now says whether settings are replaced or merged, and how many local files are overwritten or removed.
 - Save the plugin selection without uploading. Manual backups with no plugins selected are refused, and automatic backups follow the saved selection instead of reporting newly excluded plugins as missing.
 - Show running and failed imports in Quick Access and on every tab, so leaving the wizard no longer hides the result. Failures say what happened to local files, and recovery instructions stay until dismissed.
+- Rework GitHub sign-in. It explains which token to create, lets you cancel or replace a device code, shows when repositories are loading or could not be loaded, and ends on a clear **Connected** screen. Changing the vault is a separate step that says what happens to existing backups and automatic backups.
+- Show running backups and imports in the **History** and **Settings** headings, and keep the focused row in place while they run.
+- Return to the same row after going back from Review or a History version, and keep the History page that was open. **Refresh** now also works in History, and a failed refresh keeps the versions on screen usable.
+- Give dialogs the same names and style as the rows that open them. Changing the backup folder is now separate from renaming the device and shows the resulting folder first.
+- Count downgrades separately in the import summary, warn in Review about selected hardware-sensitive plugins, mark a selected **Remove** in amber, and list removals in the completion message.
+- Wrap long device and vault names instead of running over other content, and use correct plurals in messages.
+- Fix the **Install** and **Settings** toggles overlapping in the import and restore wizard.
 
 ## v1.7.1
 

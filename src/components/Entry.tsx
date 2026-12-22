@@ -14,7 +14,9 @@ interface Props {
 }
 
 export const Entry: React.FC<Props> = ({ icon, title, detail, end, action = "Select", disabled, onClick }) => (
-  <DialogButton className="dks-entry" onClick={onClick} disabled={disabled} onOKActionDescription={action}>
+  // A natively disabled button can lose controller focus, so ignore presses instead.
+  <DialogButton className="dks-entry" aria-disabled={!!disabled} onClick={() => { if (!disabled) onClick(); }}
+    onOKActionDescription={disabled ? undefined : action}>
     <span className="dks-tile">{icon}</span>
     <span className="dks-grow"><div>{title}</div>{detail && <small>{detail}</small>}</span>
     <span className="dks-end">{end}<FiChevronRight size={18} /></span>

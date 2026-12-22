@@ -1,5 +1,6 @@
 import type {
-  BackupVersion, DeviceManifest, DiffItem, DiffStatus, HeroicChoice, OperationFailure, PluginStatus, PullSelection,
+  BackupVersion, DeviceManifest, DiffItem, DiffStatus, HeroicChoice, OperationFailure, PluginStatus, PullReceipt,
+  PullSelection,
 } from "../types";
 
 export const HEROIC_LABELS: Record<HeroicChoice, string> = {
@@ -22,6 +23,8 @@ export const DIFF_GROUP_ORDER: DiffStatus[] = [
   "local_only",
   "identical",
 ];
+
+export const plural = (count: number, noun = "plugin") => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 export function formatRelativeTime(isoTimestamp: string, nowMs: number = Date.now()): string {
   if (!isoTimestamp) {
@@ -150,6 +153,7 @@ export function summarizePullPlan(
 ): PullPlanSummary {
   let heroicCount = 0;
   let installCount = 0;
+  let downgradeCount = 0;
   let settingsCount = 0;
   let uninstallCount = 0;
   let untouchedLocalCount = 0;
@@ -166,6 +170,7 @@ export function summarizePullPlan(
     heroicCount += sel.portable?.length ?? 0;
     if (sel.install_plugin) {
       installCount += 1;
+      if (installAction(item) === "Downgrade") downgradeCount += 1;
     }
     if (sel.import_settings) {
       settingsCount += 1;
@@ -183,9 +188,8 @@ export function summarizePullPlan(
   }
 
   const parts: string[] = [];
-  if (installCount > 0) {
-    parts.push(`Install/update ${installCount} plugin${installCount === 1 ? "" : "s"}`);
-  }
+  if (installCount > downgradeCount) parts.push(`install/update ${plural(installCount - downgradeCount)}`);
+  if (downgradeCount > 0) parts.push(`downgrade ${plural(downgradeCount)}`);
   if (heroicCount > 0) {
     parts.push(`merge ${heroicCount} Heroic ${heroicCount === 1 ? "category" : "categories"}`);
   }
@@ -202,8 +206,8 @@ export function summarizePullPlan(
   }
 
   const hasActions = heroicCount > 0 || installCount > 0 || settingsCount > 0 || uninstallCount > 0;
-  const summaryText =
-    parts.length > 0 ? parts.join(", ") + "." : "No changes selected.";
+  const text = parts.join(", ") + ".";
+  const summaryText = hasActions ? text[0].toUpperCase() + text.slice(1) : "No changes selected.";
 
   return {
     installCount,
@@ -394,3 +398,38 @@ export function describeFailure({ operation, outcome, error }: OperationFailure)
     detail: error,
   };
 }
+
+/** The notification after a restart. It lists only what actually changed. */
+export function describeReceipt(receipt: PullReceipt) {
+  const list = (parts: (string | false | undefined)[]) => {
+    const text = parts.filter(Boolean).join(", ");
+    return text ? text[0].toUpperCase() + text.slice(1) : "No files changed";
+  };
+  const count = (verb: string, amount = 0, noun = "plugin") => amount > 0 && `${verb} ${plural(amount, noun)}`;
+  if (receipt.action === "rollback") {
+    return { title: "Decky Sync Undo Complete", body: list([
+      count("restored", receipt.restored_plugins),
+      count("restored settings for", receipt.restored_settings),
+    ]) + "." };
+  }
+  const source = receipt.source_revision ? `backup ${receipt.source_revision.slice(0, 8)}`
+    : receipt.source_display_name || receipt.source_device_id;
+  return {
+    title: `Decky Sync ${receipt.source_revision ? "Restore" : "Import"} Complete`,
+    body: list([
+      count("installed", receipt.installed_plugins?.length),
+      count("imported settings for", receipt.imported_settings?.length),
+      count("removed", receipt.uninstalled_plugins?.length),
+      receipt.heroic_choices?.length ? "queued Heroic choices" : "",
+    ]) + ` from ${source}.`,
+  };
+}
+
+/** The vault folder a typed name becomes. Must match slugify_device_id in config.py. */
+export function backupFolder(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "")
+    || "steamos-device";
+}
+
+export const errorText = (err: unknown, fallback = "Could not reach Decky Sync.") =>
+  err instanceof Error && err.message ? err.message : fallback;

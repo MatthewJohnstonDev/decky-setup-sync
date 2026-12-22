@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { DialogButton, Focusable, Tabs, type TabsProps } from "@decky/ui";
 import { FiAlertTriangle } from "react-icons/fi";
-import { dashboardState, listRemoteDevices } from "../api";
+import { dashboardState, historyState, listRemoteDevices } from "../api";
 import type { DeviceManifest } from "../types";
 import { backupHealth, describeFailure } from "../utils/syncHelpers";
 import { HistoryTab } from "./HistoryTab";
@@ -20,6 +20,7 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
   const [devices, setDevices] = useState<DeviceManifest[] | null>(null);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [devicesError, setDevicesError] = useState("");
+  const [historyReloads, setHistoryReloads] = useState(0);
   const request = useRef(0);
 
   const linked = !!status && status.authenticated && status.repo_configured;
@@ -49,6 +50,11 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
   }, [vault]);
 
   useEffect(() => {
+    // Signing out makes the backend forget which versions can be reviewed.
+    if (status && !vault) historyState.vault = "";
+  }, [vault, !status]);
+
+  useEffect(() => {
     void loadDevices();
     return () => { request.current++; };
   }, [loadDevices]);
@@ -61,6 +67,13 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
 
   const health = backupHealth(status);
   const failure = status.failure && describeFailure(status.failure);
+  const working = busy || (health.running ? health.title : "");
+  const refreshHome = () => {
+    void session.refresh();
+    void loadDevices();
+  };
+  const refreshHistory = () => setHistoryReloads(count => count + 1);
+  const refresh = !linked ? undefined : tab === "home" ? refreshHome : tab === "history" ? refreshHistory : undefined;
   const canBackUp = linked && !busy && !health.running;
   const showTab = (id: string) => {
     dashboardState.tab = id;
@@ -84,15 +97,15 @@ export const Dashboard: React.FC<SyncProps> = ({ session }) => {
       style={{ position: "absolute", inset: "40px 0 48px" }}
       onSecondaryButton={canBackUp ? () => session.backup() : undefined}
       onSecondaryActionDescription={canBackUp ? (health.review ? "Review Backup" : "Back Up Now") : undefined}
-      onOptionsButton={linked && tab === "home" ? () => void loadDevices() : undefined}
-      onOptionsActionDescription={linked && tab === "home" ? "Refresh" : undefined}
+      onOptionsButton={refresh}
+      onOptionsActionDescription={refresh && "Refresh"}
     >
       <SteamTabs activeTab={tab} onShowTab={showTab} autoFocusContents cancelSkipTabHeader tabs={[
         { id: "home", title: "Home", content: page(<HomeTab session={session} status={status} busy={busy}
           devices={devices} devicesError={devicesError} loading={loadingDevices} onRefresh={loadDevices} />) },
-        { id: "history", title: "History", content: page(<HistoryTab key={vault + status.last_pushed_at}
-          status={status} busy={!!busy || health.running} onUndo={session.undo} />) },
-        { id: "settings", title: "Settings", content: page(<SettingsTab session={session} status={status} busy={!!busy} />) },
+        { id: "history", title: "History", content: page(<HistoryTab key={vault} vault={vault} reloads={historyReloads}
+          status={status} working={working} onUndo={session.undo} />) },
+        { id: "settings", title: "Settings", content: page(<SettingsTab session={session} status={status} working={working} />) },
       ]} />
     </Focusable>
   </div>;

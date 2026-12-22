@@ -5,7 +5,8 @@ const CSS = `
 .dks { position: absolute; inset: 0; color: #fff; font-size: 14px; line-height: 1.4;
   background: radial-gradient(ellipse at 55% -18%, #263d51 0%, #162636 53%, #101c29 100%); }
 .dks h1, .dks h2 { margin: 0; line-height: 1.25; letter-spacing: -.2px; }
-.dks h1 { font-size: 24px; }
+.dks h1 { font-size: 24px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; }
 .dks h2 { font-size: 19px; }
 .dks small { display: block; font-size: 13px; color: #b6cfe3; }
 .dks svg { flex-shrink: 0; }
@@ -27,6 +28,7 @@ const CSS = `
 .dks-hero strong { font-size: 14px; }
 .dks-hero > .dks-dots { color: #d4e6f4; }
 .dks-art { position: absolute; right: 20px; top: 50%; height: 118px; transform: translateY(-50%); }
+.dks-tabhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 26px; }
 .dks-heading { margin: 18px 0 10px; }
 .dks-list { display: grid; gap: 7px; }
 .dks .dks-entry { width: 100%; min-width: 0; height: auto; min-height: 58px; margin: 0; padding: 8px 14px; box-sizing: border-box;
@@ -36,7 +38,9 @@ const CSS = `
   color: #95dfff; background: #68bbf81f; }
 .dks-entry .dks-grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dks-entry .dks-grow > div { font-size: 16px; font-weight: 600; }
-.dks-entry .dks-end { display: flex; align-items: center; gap: 7px; color: #a3e1ff; font-weight: 600; white-space: nowrap; }
+.dks-entry .dks-end { display: flex; align-items: center; gap: 7px; color: #a3e1ff; font-weight: 600; max-width: 45%; text-align: right;
+  overflow-wrap: anywhere; }
+.dks-entry[aria-disabled=true] { opacity: .45; }
 .dks-notice { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; padding: 10px 14px; border-radius: 4px;
   background: #ffffff12; overflow-wrap: anywhere; }
 .dks-notice > span { flex: 1; }
@@ -46,11 +50,12 @@ const CSS = `
 .dks-empty { display: flex; align-items: center; gap: 18px; padding: 20px 24px; border: 1px dashed #b1d5f44a; border-radius: 5px;
   color: #c3dbed; }
 .dks-actions { display: flex; align-items: center; gap: 10px; }
-.dks-undo { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ffffff1c; }
+.dks-undo { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #ffffff1c; }
 
 .dks-wizard { position: absolute; inset: 40px 0 48px; padding: 16px 28px 0; box-sizing: border-box; display: flex; flex-direction: column; }
 .dks-wizard > .dks-column { width: 100%; }
-.dks-wizard > .dks-scroll { flex: 1; min-height: 0; overflow-y: auto; scroll-padding: 40px 0; }
+.dks-wizard > .dks-scroll { flex: 1; min-height: 0; overflow-y: auto; scroll-padding: 40px 0;
+  padding: 3px; margin: 0 -3px; width: calc(100% + 6px); max-width: none; box-sizing: border-box; }
 .dks-eyebrow { color: #84d1fb; font-size: 12px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; }
 .dks-group { margin: 14px 0 7px; font-weight: 600; color: #b6cfe3; }
 .dks-plugin { margin-bottom: 6px; padding: 8px 8px 8px 14px; border-radius: 4px; background: #ffffff0d; }
@@ -60,9 +65,10 @@ const CSS = `
 .dks-row small, .dks-row strong { overflow-wrap: anywhere; }
 .dks-tag { margin-left: 7px; padding: 1px 6px; border-radius: 3px; background: #ffffff17; color: #b6cfe3; font-size: 11px; font-weight: 600; }
 .dks-none { text-align: center; color: #8ea7ba; font-size: 13px; }
-.dks .dks-toggle { width: 100%; min-width: 0; height: 40px; margin: 0; padding: 0 8px; display: flex; align-items: center;
+.dks .dks-toggle { width: 100%; min-width: 0; height: 40px; margin: 0; padding: 0 8px; box-sizing: border-box; display: flex; align-items: center;
   justify-content: center; gap: 7px; font-size: 14px; line-height: 1; color: #d4e6f4; background: #ffffff12; }
 .dks .dks-toggle[aria-pressed=true] { color: #8cddff; background: #2381b34d; }
+.dks .dks-toggle.is-danger[aria-pressed=true] { color: #ffcf7c; background: #a8642e59; }
 .dks-choices { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; margin-top: 6px; }
 .dks-plan { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid #ffffff1c; }
 .dks-plan > span { flex: 1; font-size: 13px; color: #d4e6f4; }
@@ -79,6 +85,28 @@ const CSS = `
 .dks .gpfocus .dks-tile { background: #d4e8f5; color: #13557a; }
 .dks .gpfocus .dks-end { color: #115681; }
 .dks :is(.dks-button, .dks-toggle):disabled { opacity: .45; }
+
+.dks-modal { width: 540px; max-width: 100%; padding: 6px; box-sizing: border-box; font-size: 14px; line-height: 1.4; color: #fff; }
+.dks-modal h2 { margin: 0 0 8px; font-size: 19px; line-height: 1.25; }
+.dks-modal p { margin: 0 0 12px; font-size: 13px; color: #b6cfe3; overflow-wrap: anywhere; }
+.dks-modal .is-ok { color: #74ebbb; }
+.dks-modal .is-warn { color: #ffcf7c; }
+.dks-modal .is-error { color: #ffadad; }
+.dks-modal label { display: block; margin: 10px 0 5px; font-size: 13px; color: #b6cfe3; }
+.dks-modal .dks-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dks-modal .dks-field { margin-bottom: 12px; }
+.dks-modal .dks-actions { margin-top: 12px; }
+.dks-modal .dks-actions > * { flex: 1; min-width: 0; }
+.dks-modal .dks-actions > .is-wide { flex: 2; }
+.dks-modal .is-primary:not(.gpfocus) { background: #1675a9; color: #fff; }
+.dks-modal [aria-pressed=true]:not(.gpfocus) { background: #2381b34d; color: #8cddff; }
+.dks-modal .dks-picker { max-height: min(340px, 40vh); overflow-y: auto; margin-bottom: 10px; padding: 8px; border-radius: 4px;
+  border: 1px solid #ffffff1a; }
+.dks-modal .dks-picker > div { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid #ffffff0f; }
+.dks-modal .dks-nested { padding-left: 26px; }
+.dks-modal .dks-code { display: flex; align-items: center; gap: 16px; padding: 12px; border-radius: 4px; background: #ffffff0a; }
+.dks-modal .dks-code > svg { flex-shrink: 0; padding: 10px; border-radius: 4px; background: #fff; }
+.dks-modal .dks-code strong { display: block; margin: 6px 0; font-size: 22px; letter-spacing: 3px; color: #8cddff; }
 @media (min-width: 1100px) {
   .dks-tab { padding-left: 24px; padding-right: 24px; }
   .dks-hero { min-height: 150px; padding-left: 30px; padding-right: 300px; }

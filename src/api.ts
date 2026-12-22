@@ -31,6 +31,11 @@ export const pullWizardState: {
 // Steam unmounts the dashboard while the wizard is open. Remember where to return.
 export const dashboardState = { tab: "home", vault: "", devices: null as DeviceManifest[] | null };
 
+/** Loaded History pages, kept while the wizard is open so the user returns to the same version. */
+export const historyState = {
+  vault: "", lastPushed: "", pages: [] as BackupHistoryPage[], index: 0, focus: { row: "", control: 0 },
+};
+
 export function openWizard(deviceId: string, backup?: BackupVersion) {
   pullWizardState.selectedRemoteDeviceId = deviceId;
   pullWizardState.backup = backup;

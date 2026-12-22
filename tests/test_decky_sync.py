@@ -26,8 +26,8 @@ if str(ROOT) not in sys.path:
 from main import DeckySyncService, Plugin
 from py_modules import config as config_module
 from py_modules import installer, schedule
-from py_modules.config import MAX_BLOB_BYTES
-from py_modules.github_client import compute_git_blob_sha1
+from py_modules.config import MAX_BLOB_BYTES, slugify_device_id
+from py_modules.github_client import GitHubError, compute_git_blob_sha1
 from py_modules.installer import (
     InstallError,
     apply_pull_plan,
@@ -1786,6 +1786,27 @@ class DeckySyncTestSuite(unittest.TestCase):
             self.assertTrue(source.undo_last_pull(trigger_restart=False)["ok"])
         self.assertEqual(settings.read_text(), '{"theme":"newest"}')
         self.assertEqual(package.read_bytes(), new_package)
+
+    def test_failed_history_refresh_keeps_listed_versions_reviewable(self):
+        source, _ = self._backup_pair()
+        config = source.paths.all_settings_dir / "SDH-CssLoader/config.json"
+        for i in range(6):
+            config.write_text(json.dumps({"index": i}))
+            self.assertTrue(source.push_snapshot()["ok"])
+        first = source.list_backup_history()
+        with patch.object(source.github, "list_device_versions", side_effect=GitHubError("offline")):
+            self.assertFalse(source.list_backup_history()["ok"])
+            self.assertFalse(source.list_backup_history(first["next_cursor"])["ok"])
+        self.assertTrue(source.compute_diff("source", revision=first["versions"][-1]["revision"])["ok"])
+        self.assertTrue(source.list_backup_history(first["next_cursor"])["ok"])
+
+    # Keep these cases the same as the backup folder preview test in frontend.test.mjs.
+    def test_device_folder_names(self):
+        for name, folder in (
+            ("  Living Room PC ", "living-room-pc"), ("Deck__#2", "deck-2"), ("--a---b--", "a-b"), ("../etc", "etc"),
+            ("Café", "caf"), ("日本", "steamos-device"), ("", "steamos-device"),
+        ):
+            self.assertEqual(slugify_device_id(name), folder)
 
     def test_history_requires_matching_private_vault_device_and_preview(self):
         source, _ = self._backup_pair()

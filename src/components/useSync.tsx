@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ConfirmModal, showModal } from "@decky/ui";
 import { dismissFailure, getStatus, pushSnapshot, undoLastPull } from "../api";
 import type { PluginStatus } from "../types";
-import { backupPrompt, undoLabel, undoSource } from "../utils/syncHelpers";
+import { backupPrompt, plural, undoLabel, undoSource } from "../utils/syncHelpers";
 
 // Quick Access and the full-screen route may both be mounted, even in different Steam windows.
 export function createSyncSession(onStatus: (status: PluginStatus) => void) {
@@ -66,7 +66,7 @@ export function createSyncSession(onStatus: (status: PluginStatus) => void) {
       const result = await pushSnapshot(excluded, heroic);
       if (!result.ok) throw Error(result.error || "Backup failed.");
       const warnings = result.warnings?.map(w => w.message).join(" ");
-      update({ status: result.plugin_status ?? status, notice: `Backed up ${result.included_count} plugins.`,
+      update({ status: result.plugin_status ?? status, notice: `Backed up ${plural(result.included_count ?? 0)}.`,
         warning: warnings || "", error: "" });
     });
     const prompt = backupPrompt(status, excluded !== undefined);

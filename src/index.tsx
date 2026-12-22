@@ -8,6 +8,7 @@ import { Dashboard } from "./components/Dashboard";
 import { createSyncSession } from "./components/useSync";
 import { QuickAccessPanel } from "./components/QuickAccessPanel";
 import type { PluginStatus } from "./types";
+import { describeReceipt } from "./utils/syncHelpers";
 import { watchQuickAccess } from "./utils/quickAccess";
 
 function quickAccessDocument(): Document | undefined {
@@ -64,25 +65,7 @@ export default definePlugin(() => {
       if (!receipt) {
         return;
       }
-      const source = receipt.source_revision
-        ? `backup ${receipt.source_revision.slice(0, 8)}`
-        : receipt.source_display_name || receipt.source_device_id;
-      const body =
-        receipt.action === "rollback"
-          ? `Restored ${receipt.restored_plugins ?? 0} plugins and ${
-              receipt.restored_settings ?? 0
-            } settings from offline backup.`
-          : `Installed ${receipt.installed_plugins?.length ?? 0} plugins and imported ${
-              receipt.imported_settings?.length ?? 0
-            } settings from ${source}.` +
-            (receipt.heroic_choices?.length ? " Heroic choices queued for import." : "");
-
-      toaster.toast({
-        title: receipt.action === "rollback" ? "Decky Sync Rollback Complete"
-          : receipt.source_revision ? "Decky Sync Restore Complete" : "Decky Sync Import Complete",
-        body,
-        duration: 6000,
-      });
+      toaster.toast({ ...describeReceipt(receipt), duration: 6000 });
       acknowledgePullReceipt().catch(() => {});
     })
     .catch(() => {});

@@ -491,7 +491,6 @@ class DeckySyncService:
             key = self._device_key(cfg, cfg["device_id"])
             if cursor is None:
                 history = BackupHistory(key)
-                self._history = history
             else:
                 history = self._history
                 if not history or history.device != key or cursor != history.next_cursor:
@@ -504,6 +503,8 @@ class DeckySyncService:
             history.next_cursor = rows[HISTORY_PAGE_SIZE]["revision"] if len(rows) > HISTORY_PAGE_SIZE else None
             page = rows[:HISTORY_PAGE_SIZE]
             history.trees.update({row["revision"]: row["tree"] for row in page})
+            # Only now, so versions already on screen stay reviewable after a failed refresh.
+            self._history = history
             return {
                 "ok": True, "next_cursor": history.next_cursor,
                 "versions": [{"revision": row["revision"], "date": row["date"]} for row in page],

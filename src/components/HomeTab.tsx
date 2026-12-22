@@ -4,7 +4,7 @@ import { FaGithub } from "react-icons/fa";
 import { FiAlertTriangle, FiCheckCircle, FiClock, FiMonitor, FiPackage, FiSmartphone, FiUploadCloud } from "react-icons/fi";
 import { openWizard } from "../api";
 import type { DeviceManifest, PluginStatus } from "../types";
-import { backupHealth, formatRelativeTime, isHandheld, nextCheckLabel, remoteDeviceName } from "../utils/syncHelpers";
+import { backupHealth, formatRelativeTime, isHandheld, nextCheckLabel, plural, remoteDeviceName } from "../utils/syncHelpers";
 import { AuthModal } from "./AuthModal";
 import { DeviceArt } from "./DeviceArt";
 import { Entry } from "./Entry";
@@ -21,8 +21,6 @@ interface Props extends SyncProps {
   onRefresh: () => void;
 }
 
-const plural = (count: number) => `${count} plugin${count === 1 ? "" : "s"}`;
-
 export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devicesError, loading, onRefresh }) => {
   const health = backupHealth(status);
   const first = health.linked && !status.last_pushed_at;
@@ -34,8 +32,8 @@ export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devic
     : status.backup_failed && status.last_pushed_at ? "Your last backup is safe" : status.display_name;
 
   const startFresh = first && !health.attention && <>
-    <div className="dks-heading"><h2>Start fresh</h2></div>
-    <Entry icon={<FiUploadCloud size={20} />} title="Back up this device" action="Back Up"
+    <div className="dks-heading"><h2>Back up this device</h2></div>
+    <Entry icon={<FiUploadCloud size={20} />} title="Create first backup" action="Back Up"
       detail="Save its plugins and settings as the first version" disabled={!!busy || health.running}
       onClick={() => session.backup()} />
   </>;
@@ -44,11 +42,11 @@ export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devic
       <h2>Import from another device</h2>
       <small>{loading ? "Checking the vault for backups…" : "Compare plugins and settings before changing this device."}</small>
     </div>
-    {devicesError ? <div className="dks-notice">
+    {devicesError && <div className="dks-notice">
       <span>{devicesError}</span>
       <DialogButton className="dks-button" onClick={onRefresh}>Retry</DialogButton>
-    </div>
-    : !devices ? <div className="dks-line"><InlineSpinner /> Loading devices…</div>
+    </div>}
+    {!devices ? !devicesError && <div className="dks-line"><InlineSpinner /> Loading devices…</div>
     : !devices.length ? <div className="dks-empty">
       <FiMonitor size={34} />
       <span><strong>No other devices yet</strong><br />
@@ -118,7 +116,8 @@ export const HomeTab: React.FC<Props> = ({ session, status, busy, devices, devic
           </DialogButton>
         </div>
       </>}
-      {devices?.length === 0 ? <>{startFresh}{importList}</> : <>{importList}{startFresh}</>}
+      {/* The order depends on the list, so wait for it instead of moving a focused row. */}
+      {!devices && !devicesError ? importList : devices?.length === 0 ? <>{startFresh}{importList}</> : <>{importList}{startFresh}</>}
     </>}
   </>;
 };

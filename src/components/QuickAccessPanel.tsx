@@ -1,6 +1,6 @@
 import React from "react";
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
-import { FiCheckCircle, FiClock, FiMaximize, FiRepeat, FiRotateCcw, FiUploadCloud } from "react-icons/fi";
+import { FiAlertTriangle, FiCheckCircle, FiClock, FiMaximize, FiRepeat, FiRotateCcw, FiUploadCloud } from "react-icons/fi";
 import { DASHBOARD_ROUTE, dashboardState } from "../api";
 import { backupFrequency, backupHealth, describeFailure, undoLabel, undoSource } from "../utils/syncHelpers";
 import { InlineSpinner } from "./InlineSpinner";
@@ -28,11 +28,11 @@ export const QuickAccessPanel: React.FC<SyncProps> = ({ session }) => {
         <div style={{ width: "100%", overflowWrap: "anywhere", fontSize: "14px", lineHeight: 1.65, color: "#c5d8e8" }}>
           <div style={{ fontSize: "18px", fontWeight: 700, color: "white", marginBottom: "8px" }}>{status.display_name}</div>
           <strong style={{ ...line, color: health.attention ? "#ffcf7c" : health.healthy ? "#74ebbb" : "#b7e3ff" }}>
-            {busy || health.running ? <InlineSpinner /> : health.healthy && <FiCheckCircle />}
+            {busy || health.running ? <InlineSpinner /> : health.attention ? <FiAlertTriangle /> : health.healthy && <FiCheckCircle />}
             <span>{busy || health.title}</span>
           </strong>
           {health.linked ? <>
-            <div style={line}><FiClock /><span>{health.detail}</span></div>
+            <div style={line}><FiClock /><span>{health.lastBackup}{health.detail !== health.lastBackup && " · " + health.detail}</span></div>
             <div style={line}><FiRepeat /><span>Automatic backups · {backupFrequency(status)}</span></div>
           </> : <div>Save plugins and settings in a private GitHub vault.</div>}
           {health.warning && <div style={{ color: "#ffcf7c" }}>{health.warning}</div>}
